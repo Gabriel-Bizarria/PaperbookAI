@@ -24,7 +24,7 @@ Lint commands are not defined yet.
 
 - Required: `FUELIX_API_KEY`. The CLI stops at startup with a message saying how to set it if it is missing.
 - Optional: `FUELIX_BASE_URL` (default `https://api.fuelix.ai`), `PAPERBOOKAI_DATA_DIR` (default `~/.paperbookai`), `PAPERBOOKAI_LOG_LEVEL` (default `INFO`).
-- Settings can go in a `.env` in the current folder (template `.env.example`) or in `<data>/.env`. Lookup order: real environment variables, then `./.env`, then `<data>/.env`.
+- Settings can go in a `.env` in the current folder (template under Configuration in `README.md`) or in `<data>/.env`. Lookup order: real environment variables, then `./.env`, then `<data>/.env`.
 - `FUELIX_BASE_URL` is taken only from the same place as `FUELIX_API_KEY` (else the default), so another folder's `.env` cannot send the key to a different host.
 
 ## Architecture
