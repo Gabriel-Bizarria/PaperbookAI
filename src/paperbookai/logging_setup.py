@@ -2,7 +2,7 @@
 
 One rotating file handler serves two loggers: the `paperbookai` logger, at the
 configured level, and the root logger, where it takes only WARNING and above
-from third-party libraries.
+from third-party libraries (the anthropic and openai SDKs, httpx, ...).
 Nothing goes to the console.
 """
 
@@ -19,7 +19,6 @@ _APP_LOGGER = "paperbookai"
 
 class RedactingFormatter(logging.Formatter):
     """Replaces secrets in the final text, including args and tracebacks."""
-
     def __init__(self, secrets: Iterable[str] = ()) -> None:
         super().__init__(_FORMAT)
         self._secrets = [s for s in secrets if s]
@@ -37,7 +36,6 @@ def _is_app_record(record: logging.LogRecord) -> bool:
 
 class _AppLogHandler(RotatingFileHandler):
     """The app.log handler; its type marks the handlers this module added."""
-
     def filter(self, record: logging.LogRecord) -> bool:
         if not (_is_app_record(record) or record.levelno >= logging.WARNING):
             return False
@@ -57,7 +55,9 @@ def setup_logging(
     data_dir: Path, level: str, secrets: Iterable[str] = ()
 ) -> logging.Logger:
     close_logging()
+
     log_file = data_dir / "logs" / "app.log"
+
     try:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         handler = _AppLogHandler(
@@ -73,4 +73,8 @@ def setup_logging(
     log.propagate = False  # app records reach the handler once, through this logger
 
     logging.getLogger().addHandler(handler)  # third-party WARNING+ via propagation
+
+    for noisy in ("httpx", "anthropic", "openai", "httpx2"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
     return log

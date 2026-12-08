@@ -7,3 +7,7 @@ class PaperbookError(Exception):
 
 class StorageError(PaperbookError):
     """Raised when the data folder or database cannot be used."""
+
+
+class TokenizerError(PaperbookError):
+    """The bundled tokenizer file is missing or damaged."""
