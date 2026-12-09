@@ -10,13 +10,15 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 from paperbookai.ask import (
+    SEARCH_TOOL,
+    SEARCH_TOOL_NAME,
     ChatClient,
-    Turn,
-    answer_request,
+    SeenChunks,
+    ask_request,
     is_not_found,
     parse_citations,
     recent_turns,
-    rewrite_request,
+    run_search,
 )
 from paperbookai.config import AppConfig
 from paperbookai.datadir import DataLayout
@@ -35,15 +37,13 @@ from paperbookai.errors import (
     StorageError,
 )
 from paperbookai.ingest import Embedder, Prepared, prepare, read_pdf
-from paperbookai.llm import FuelixLLM, text_of
+from paperbookai.llm import FuelixLLM
 from paperbookai.models import (
     ANSWER_MAX_TOKENS,
     ANSWER_MODEL,
     EMBEDDING_MODEL,
-    NOT_FOUND_CUTOFF,
+    MAX_SEARCHES,
     NOT_FOUND_REPLY,
-    REWRITE_MAX_TOKENS,
-    REWRITE_MODEL,
     TOP_K,
     AddResult,
     AnswerDone,
@@ -55,6 +55,7 @@ from paperbookai.models import (
     Notebook,
     ReindexProgress,
     ReindexResult,
+    SearchStarted,
     Source,
     TextDelta,
 )
@@ -75,7 +76,7 @@ _CLEAN_STOPS = frozenset({"end_turn", "stop_sequence"})
 class _AskStats:
     """What the one INFO line per ask reports; filled in as the ask runs."""
 
-    rewrote: bool = False
+    searches: int = 0
     hits: int = 0
     best: float | None = None
     outcome: str = (
@@ -500,11 +501,11 @@ class Paperbook:
         finally:
             best = "none" if stats.best is None else f"{stats.best:.3f}"
             log.info(
-                "Ask in notebook %s: outcome=%s, rewrite=%s, hits=%d, best=%s, "
+                "Ask in notebook %s: outcome=%s, searches=%d, hits=%d, best=%s, "
                 "citations=%d, %.1fs",
                 nb.id,
                 stats.outcome,
-                stats.rewrote,
+                stats.searches,
                 stats.hits,
                 best,
                 stats.citations,
@@ -520,24 +521,52 @@ class Paperbook:
             return
 
         turns = recent_turns(self._db.list_messages(nb.id))
-        standalone = self._standalone(nb, question, turns, stats)
-        hits = self._retrieve_hits(nb, standalone, sources, stats)
+        system, messages = ask_request(question, turns)
+        seen = SeenChunks()
+        known = {src.id for src in sources}
 
-        if not hits or hits[0].similarity < NOT_FOUND_CUTOFF:
-            yield from self._not_found(nb, question, asked_at, stats)
-            return
+        def retrieve(query: str) -> list[ChunkHit]:
+            return self._retrieve_hits(nb, query, known, stats)
 
-        system, messages = answer_request(question, standalone, hits, turns)
-        text, final = yield from self._stream_answer(system, messages)
+        parts: list[str] = []
+        final: Any = None  # the last reply; the loop below always runs at least once
+
+        for round_ in range(MAX_SEARCHES + 1):
+            if parts and parts[-1]:
+                parts.append("\n\n")
+                yield TextDelta("\n\n")
+
+            # The last round has no tool, so the model has to answer with what it has.
+            tools = [SEARCH_TOOL] if round_ < MAX_SEARCHES else None
+            piece, final = yield from self._stream_answer(system, messages, tools)
+            parts.append(piece)
+            uses = [b for b in final.content if b.type == "tool_use"]
+
+            if final.stop_reason != "tool_use" or not uses:
+                break
+
+            results = []
+
+            for block in uses:
+                query = self._search_query(block)
+                if query is not None:
+                    yield SearchStarted(query)
+                results.append(self._tool_result(block, query, retrieve, seen))
+
+            messages.append({"role": "assistant", "content": final.content})
+            messages.append({"role": "user", "content": results})
+
+        text = "".join(parts).strip()
         answered_at = datetime.now(UTC).isoformat()
         self._check_stop(final)
+        stats.hits = len(seen.hits)
 
-        citations = parse_citations(text, hits)
+        citations = parse_citations(text, seen.hits)
         uncited = not citations and not is_not_found(text)
 
         if uncited:
             log.warning(
-                "Answer in notebook %s cites none of its %d excerpts", nb.id, len(hits)
+                "Answer in notebook %s cites none of its %d excerpts", nb.id, len(seen.hits)
             )
         
         answer = self._save_exchange(
@@ -558,13 +587,13 @@ class Paperbook:
     def _retrieve_hits(
         self,
         nb: Notebook,
-        standalone: str,
-        sources: Sequence[Source],
+        query: str,
+        known: set[str],
         stats: _AskStats,
     ) -> list[ChunkHit]:
-        """The top hits for the question, minus any whose source row is gone."""
-        known = {src.id for src in sources}
-        retrieved = self._retriever.retrieve(nb, standalone, TOP_K)
+        """The top hits for one search, minus any whose source row is gone."""
+        stats.searches += 1
+        retrieved = self._retriever.retrieve(nb, query, TOP_K)
         hits = [h for h in retrieved if h.source_id in known]
 
         if len(hits) < len(retrieved):
@@ -574,26 +603,58 @@ class Paperbook:
                 nb.id,
             )
 
-        stats.hits = len(hits)
-        stats.best = hits[0].similarity if hits else None
+        if hits and (stats.best is None or hits[0].similarity > stats.best):
+            stats.best = hits[0].similarity
         return hits
 
+    @staticmethod
+    def _search_query(block: Any) -> str | None:
+        """The text a search_notebook block asks for; None for any other block or a blank
+        or non-text query."""
+        if block.name != SEARCH_TOOL_NAME or not isinstance(block.input, dict):
+            return None
+
+        query = block.input.get("query")
+        return query.strip() if isinstance(query, str) and query.strip() else None
+
+    @staticmethod
+    def _tool_result(
+        block: Any,
+        query: str | None,
+        retrieve: Callable[[str], Sequence[ChunkHit]],
+        seen: SeenChunks,
+    ) -> dict[str, Any]:
+        """The tool_result block answering one tool_use block of the model's reply."""
+        result: dict[str, Any] = {"type": "tool_result", "tool_use_id": block.id}
+
+        if block.name != SEARCH_TOOL_NAME:
+            result["content"] = f"Error: there is no tool named {block.name}."
+            result["is_error"] = True
+            return result
+
+        log.debug("Search by the model: %s", query)
+        result["content"] = run_search(query, retrieve, seen)
+        return result
+
     def _stream_answer(
-        self, system: str, messages: list[dict]
+        self, system: str, messages: list[dict], tools: list[dict] | None = None
     ) -> Generator[TextDelta, None, tuple[str, Any]]:
-        """Yield the answer's text as TextDelta pieces, then return the whole text and the
-        final message (`stop_reason`, `model`).
+        """Yield the reply's text as TextDelta pieces, then return the whole text and the
+        final message (`content`, `stop_reason`, `model`).
 
         Leaving the `with` block on any path (the end, an error, Ctrl+C, or the consumer
         closing the generator) releases the HTTP response.
         """
         parts: list[str] = []
 
+        extra: dict[str, Any] = {"tools": tools} if tools else {}
+
         with self._chat.messages.stream(
             model=ANSWER_MODEL,
             max_tokens=ANSWER_MAX_TOKENS,
             system=system,
             messages=messages,
+            **extra,
         ) as stream:
             for piece in stream.text_stream:
                 parts.append(piece)
@@ -610,36 +671,6 @@ class Paperbook:
             raise AnswerCutOff(
                 f"The answer stopped early (stop reason: {final.stop_reason})."
             )
-
-    def _standalone(
-        self, nb: Notebook, question: str, turns: Sequence[Turn], stats: _AskStats
-    ) -> str:
-        """The question rewritten to stand alone; the question itself when there are no turns."""
-        if not turns:
-            return question
-        
-        system, messages = rewrite_request(question, turns)
-        stats.rewrote = True
-
-        reply = self._chat.messages.create(
-            model=REWRITE_MODEL,
-            max_tokens=REWRITE_MAX_TOKENS,
-            system=system,
-            messages=messages,
-        )
-
-        standalone = text_of(reply).strip()
-        if reply.stop_reason == "max_tokens" or not standalone:
-            log.warning(
-                "Question rewrite in notebook %s unusable (stop reason %s, %d chars); "
-                "using the question as asked",
-                nb.id,
-                reply.stop_reason,
-                len(standalone),
-            )
-            return question
-        log.debug("Standalone question for notebook %s: %s", nb.id, standalone)
-        return standalone
 
     def _not_found(
         self, nb: Notebook, question: str, asked_at: str, stats: _AskStats

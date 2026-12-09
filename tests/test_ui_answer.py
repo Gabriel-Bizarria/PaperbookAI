@@ -5,7 +5,7 @@ import pytest
 from fake_core import FakeCore, make_citation, make_notebook
 from paperbookai.errors import AnswerCutOff, InvalidQuestion
 from paperbookai.llm import FuelixError
-from paperbookai.models import AnswerDone, AnswerSources, Message, TextDelta
+from paperbookai.models import AnswerDone, AnswerSources, Message, SearchStarted, TextDelta
 from paperbookai.ui.answer import (
     _LiveAnswer,
     format_pages,
@@ -108,6 +108,41 @@ def test_stream_prints_answer_once_with_sources():
     out = console.export_text()
     assert out.count("Heads split") == 1 and "[S1] a.pdf p. 2–3" in out
     assert "cites no sources" not in out
+
+
+def test_stream_shows_each_search_in_dim_text_before_the_answer():
+    core, nb = _setup()
+    console = _colour_file()
+    core.ask_script = [
+        SearchStarted("attention heads"),
+        SearchStarted("dropout rate"),
+        TextDelta("Answer [S1]."),
+        "save",
+        AnswerSources((make_citation(1, "a.pdf", 2, 2),), False),
+        _DONE,
+    ]
+    stream_answer(console, core, nb.id, "q")
+    out = console.export_text(styles=True)
+    assert "\x1b[2m  Searching: attention heads" in out
+    assert "\x1b[2m  Searching: dropout rate" in out
+    assert out.index("Searching: attention heads") < out.index("Searching: dropout rate")
+    assert out.index("Searching: dropout rate") < out.index("Answer")
+    assert out.count("Answer") == 1
+
+
+def test_search_query_cannot_inject_terminal_controls():
+    core, nb = _setup()
+    console = _plain()
+    core.ask_script = [
+        SearchStarted("x\x1b[31mred\x07"),
+        TextDelta("Done."),
+        "save",
+        AnswerSources((), False),
+        _DONE,
+    ]
+    stream_answer(console, core, nb.id, "q")
+    out = console.export_text()
+    assert "\x1b" not in out and "\x07" not in out and "Searching: x" in out
 
 
 def test_stream_uncited_prints_warning():

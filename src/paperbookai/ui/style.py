@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Protocol, cast
 from rich.console import Console
@@ -62,6 +62,19 @@ def make_console(**kwargs: Any) -> Console:
     return Console(theme=THEME, **kwargs)
 
 
+class AnswerStream(Protocol):
+    """What the UI needs from `Core.ask`: iterate the events, and close early.
+
+    A generator, such as `Paperbook.ask` returns, fits.
+    """
+
+    def __iter__(self) -> Iterator[AnswerEvent]: ...
+
+    def __next__(self) -> AnswerEvent: ...
+
+    def close(self) -> None: ...
+
+
 class Core(Protocol):
     def list_notebooks(self) -> list[Notebook]: ...
 
@@ -88,7 +101,7 @@ class Core(Protocol):
 
     def list_messages(self, notebook_id: str) -> list[Message]: ...
 
-    def ask(self, notebook_id: str, question: str) -> Generator[AnswerEvent, None, None]: ...
+    def ask(self, notebook_id: str, question: str) -> AnswerStream: ...
 
 
 class Prompts(Protocol):

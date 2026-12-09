@@ -1,4 +1,4 @@
-"""Opt-in checks that Haiku and Sonnet follow the ask prompts.
+"""Opt-in checks that Sonnet follows the answer prompt on excerpts it is handed.
 
 These call Fuel iX for real and cost money. They are skipped unless
 PAPERBOOKAI_LIVE=1: `PAPERBOOKAI_LIVE=1 uv run pytest -m live -s`.
@@ -9,21 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from paperbookai.ask import (
-    answer_request,
-    is_not_found,
-    parse_citations,
-    rewrite_request,
-)
+from paperbookai.ask import answer_request, is_not_found, parse_citations
 from paperbookai.config import load_app_config
-from paperbookai.llm import FuelixLLM, text_of
+from paperbookai.llm import FuelixLLM
 from paperbookai.ingest import chunk_pages, extract_pages, keep_pages
-from paperbookai.models import (
-    ANSWER_MAX_TOKENS,
-    ANSWER_MODEL,
-    REWRITE_MAX_TOKENS,
-    REWRITE_MODEL,
-)
+from paperbookai.models import ANSWER_MAX_TOKENS, ANSWER_MODEL
 from paperbookai.storage.vectors import ChunkHit
 
 pytestmark = pytest.mark.live
@@ -72,18 +62,6 @@ def _stream_answer(client, case: dict, hits: list[ChunkHit]) -> tuple[str, str |
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
 def test_live_ask_prompt(client, case):
     kind = case["kind"]
-    if kind == "rewrite":
-        turns = [tuple(t) for t in case["turns"]]
-        system, messages = rewrite_request(case["question"], turns)
-        result = client.messages.create(model=REWRITE_MODEL, max_tokens=REWRITE_MAX_TOKENS,
-                                        system=system, messages=messages)
-        text = text_of(result)
-        print(f"\n[{case['id']}] {text}")
-        assert result.stop_reason in CLEAN_STOPS
-        for term in case["expect_terms"]:
-            assert term.casefold() in text.casefold()
-        return
-
     hits = _hits(case)
     assert hits, "no excerpts built"
     text, stop = _stream_answer(client, case, hits)

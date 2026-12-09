@@ -1,12 +1,22 @@
 from paperbookai.ask import (
+    NO_PASSAGES,
+    SEARCH_TOOL_NAME,
+    SeenChunks,
     answer_request,
+    ask_request,
     is_not_found,
     parse_citations,
     recent_turns,
-    rewrite_request,
+    run_search,
     strip_markers,
 )
-from paperbookai.models import ANSWER_SYSTEM, REWRITE_SYSTEM, Message
+from paperbookai.models import (
+    AGENT_SYSTEM,
+    ANSWER_SYSTEM,
+    MAX_SEARCHES,
+    NOT_FOUND_REPLY,
+    Message,
+)
 from paperbookai.storage.vectors import ChunkHit
 
 
@@ -27,6 +37,30 @@ HITS = [hit(n, filename=f"f{n}.pdf", start=n, end=n) for n in range(1, 6)]
 
 def msg(role, text, i=0):
     return Message(f"m{i}", "nb", role, text, None, None, "2026-12-07T00:00:00")
+
+
+def test_seen_chunks_numbers_a_batch_in_order():
+    seen = SeenChunks()
+    assert seen.add(HITS[:3]) == [(1, HITS[0]), (2, HITS[1]), (3, HITS[2])]
+    assert seen.hits == tuple(HITS[:3])
+
+
+def test_seen_chunks_continues_numbering_and_keeps_first_number():
+    seen = SeenChunks()
+    seen.add(HITS[:2])
+    second = seen.add([HITS[1], HITS[3], HITS[0]])
+
+    assert second == [(2, HITS[1]), (3, HITS[3]), (1, HITS[0])]
+    assert seen.hits == (HITS[0], HITS[1], HITS[3])
+
+
+def test_citations_resolve_numbers_from_a_later_search():
+    seen = SeenChunks()
+    seen.add(HITS[:2])
+    seen.add(HITS[3:5])
+
+    cites = parse_citations("a [S1] b [S4]", seen.hits)
+    assert [(c.number, c.filename) for c in cites] == [(1, "f1.pdf"), (4, "f5.pdf")]
 
 
 def test_parse_single_and_repeated():
@@ -64,13 +98,6 @@ def test_is_not_found_variants():
     assert is_not_found('"not found in this notebook"')
     assert is_not_found("**Not found in this notebook.**")
     assert not is_not_found("The method is not found in this notebook's first paper, but...")
-
-
-def test_rewrite_request_strips_markers_from_turn_answers():
-    _, messages = rewrite_request("and then?", [("q", "It works [S1][S2].")])
-    content = messages[0]["content"]
-    assert "It works." in content
-    assert "[S1]" not in content and "[S2]" not in content
 
 
 def test_recent_turns_last_three_pairs():
@@ -114,21 +141,37 @@ def test_answer_request_turns_are_stripped():
     assert "[S" not in messages[0]["content"] + messages[1]["content"]
 
 
-def test_rewrite_request_holds_turns_and_question():
-    turns = [("first q", "first a"), ("second q", "second a")]
-    system, messages = rewrite_request("latest q", turns)
-    assert len(messages) == 1 and messages[0]["role"] == "user"
-    content = messages[0]["content"]
-    for text in ("first q", "first a", "second q", "second a", "latest q"):
-        assert text in content
-    assert "only" in system.lower()
-
-
 def test_system_prompt_defaults_and_can_be_replaced():
     assert answer_request("q", "q", HITS, [])[0] == ANSWER_SYSTEM
-    assert rewrite_request("q", [])[0] == REWRITE_SYSTEM
     assert answer_request("q", "q", HITS, [], system="custom")[0] == "custom"
-    assert rewrite_request("q", [], system="custom")[0] == "custom"
+
+
+def test_ask_request_uses_the_agent_prompt_and_the_turns():
+    system, messages = ask_request("How many?", [("What is it?", "A model [S1].")])
+    assert system == AGENT_SYSTEM
+    assert messages == [
+        {"role": "user", "content": "What is it?"},
+        {"role": "assistant", "content": "A model."},
+        {"role": "user", "content": "Question: How many?"},
+    ]
+    assert ask_request("q", [], system="custom")[0] == "custom"
+
+
+def test_agent_prompt_names_the_tool_the_limit_and_the_not_found_reply():
+    assert SEARCH_TOOL_NAME in AGENT_SYSTEM
+    assert f"up to {MAX_SEARCHES} times" in AGENT_SYSTEM
+    assert f'reply exactly "{NOT_FOUND_REPLY}"' in AGENT_SYSTEM
+
+
+def test_agent_prompt_example_matches_what_the_tool_really_returns():
+    # The example shows a search that finds nothing: it must be the tool's own reply.
+    assert f"Results: {NO_PASSAGES}" in AGENT_SYSTEM
+    # And a found excerpt in the tool's own format, with its file and pages.
+    seen = SeenChunks()
+    one = ChunkHit("s:0", "Calibration must be repeated every 6 months, or after any "
+                   "firmware update.", "s", "sensor-guide.pdf", 4, 4, 0.9)
+    text = run_search("sensor calibration interval", lambda q: [one], seen)
+    assert f"Results:\n{text}\nAnswer:" in AGENT_SYSTEM
 
 
 def test_answer_request_tagged_excerpts():

@@ -38,11 +38,11 @@ Layout of `src/paperbookai/`:
 | `cli.py` | Entry point |
 | `config.py`, `datadir.py`, `logging_setup.py` | Settings, data folder, logging |
 | `core.py` | The core library's public interface: notebooks, sources, chat history, ingest, ask |
-| `models.py`, `errors.py` | Shared types, errors, model names, limits and the system prompts (`REWRITE_SYSTEM`, `ANSWER_SYSTEM`) |
+| `models.py`, `errors.py` | Shared types, errors, model names, limits and the system prompts (`AGENT_SYSTEM`, `ANSWER_SYSTEM`) |
 | `llm.py` | Fuel iX client |
 | `tokens.py`, `data/cl100k_base.tiktoken` | Token counting with a bundled tokenizer file |
 | `ingest.py` | PDF extraction and chunking |
-| `ask.py`, `retrieval.py` | Prompt builders, citation parsing, `Retriever` interface |
+| `ask.py`, `retrieval.py` | Prompt builders, the `search_notebook` tool and its executor, citation parsing and numbering, `Retriever` interface |
 | `storage/` | `db.py` (SQLite), `vectors.py` (ChromaDB), `files.py` (PDF copies), `migrations/` |
 | `ui/` | `style.py` (colours, `Core`/`Prompts` protocols), `answer.py` (streaming and history), `commands.py` (slash commands), `screens.py` (picker, chat loop, prompts) |
 
@@ -103,19 +103,21 @@ Ctrl+C stops an answer without saving it: the CLI closes the `ask` generator and
 
 ### Ask
 
-`Paperbook.ask` is a generator of events: `TextDelta`…, then the save, `AnswerSources(citations, uncited)`, `AnswerDone`.
+`Paperbook.ask` is a generator of events: `SearchStarted(query)` for each search, `TextDelta`…, then the save, `AnswerSources(citations, uncited)`, `AnswerDone`. The model finds its own excerpts with one tool, so there is no rewrite step and no retrieval before its first reply.
 
-1. Rewrite the question into a standalone one with `claude-haiku-5-5`, using the last 3 turns. Skip this for the first question of a chat.
-2. Embed the standalone question and retrieve the top 5 chunks from the open notebook only.
-3. If the best similarity is below the cutoff, reply "not found in this notebook" **without calling Claude**. The cutoff is 0.25, set from the first RAG baseline run: unrelated questions scored up to 0.18 and every answerable one at least 0.37 with 350-token chunks; same-field questions outside the documents (0.30) pass and Claude refuses them.
-4. Otherwise send `claude-sonnet-5-5` the original question, the standalone one, the chunks and the last 3 turns. It must answer only from the chunks and cite file and page. The prompt holds three worked examples (an answer, a two-fact answer and a refusal): in the prompt evaluation it was the only variant that corrected a false premise instead of refusing, and never scored below the plain prompt; the differences were small (10 to 12 cases, one run each).
-5. Answers cite with `[S<n>]` markers (n is the chunk's rank among the 5). An answer with no valid marker that is not "not found" is flagged `uncited`.
-6. Stream the answer and its sources, then save both to the chat. An answer interrupted by an error or Ctrl+C is **not** saved. A reply (answer or rewrite) with `stop_reason == "max_tokens"` is cut off: it is not shown or saved as complete.
+1. A notebook with no documents replies "not found in this notebook" **without calling Claude**.
+2. Otherwise send `claude-sonnet-5-5` the question and the last 3 turns (`ask_request`), with `AGENT_SYSTEM` and one tool, `search_notebook(query)`. It must search before answering, answer only from what the searches return, and cite file and page.
+3. Each `tool_use` block runs `run_search`: embed the query and retrieve the top 5 chunks from the open notebook only. If the best similarity is below the cutoff, the result is "No relevant passages were found…" and the model is expected to reply "not found in this notebook". The cutoff is 0.25, set from the first RAG baseline run: unrelated questions scored up to 0.18 and every answerable one at least 0.37 with 350-token chunks; same-field questions outside the documents (0.30) pass and Claude refuses them.
+4. The tool results go back as `tool_result` blocks (an unknown tool or a blank query gets an error result), after the model's own reply passed back unmodified, thinking blocks included. After `MAX_SEARCHES` (4) rounds the next call has no tool, so the model must answer; if it still asks to search, the answer is cut off.
+5. Answers cite with `[S<n>]` markers. `n` is the chunk's number in order of first sight within this answer (`SeenChunks`), shared across searches, and a chunk found again keeps its number. An answer with no valid marker that is not "not found" is flagged `uncited`.
+6. Stream the answer and its sources, then save both to the chat. An answer interrupted by an error or Ctrl+C is **not** saved. A reply with `stop_reason == "max_tokens"` in any round is cut off: it is not shown or saved as complete. Text from every round is kept, with a blank line between rounds.
+
+Each question now costs at least two Sonnet calls, even one outside the documents. Evidence: on the 10 hard cases (one clean run, graded by Opus) the app scored grounded 4.88, correct 4.88, focused 4.25, refusal 5.00, with 7/8 answerable right and 2/2 out of scope refused. That is within noise of the older prompt on saved excerpts, so the gain is flexibility (several searches for multi-part questions), not a measured score. `ANSWER_SYSTEM`, the prompt for excerpts handed to the model, stays for the prompt evaluation; its three worked examples were the only variant that corrected a false premise there. `AGENT_SYSTEM` has three worked examples of its own, and a test keeps them in step with the tool's real output.
 
 ## Invariants
 
-- Pin exact model names (`text-embedding-3-large`, `claude-sonnet-5-5`, `claude-haiku-5-5`, and `claude-opus-5-5` for the test grader). Never use aliases such as `claude-sonnet`.
-- Fuel iX Claude replies can start with an empty `thinking` block. Read only the `text` blocks, and log the `model` field from each reply.
+- Pin exact model names (`text-embedding-3-large`, `claude-sonnet-5-5`, and `claude-opus-5-5` for the test grader). Never use aliases such as `claude-sonnet`.
+- Fuel iX Claude replies can start with an empty `thinking` block. The answer text is only the `text` blocks (streamed `text_delta` events); `tool_use` blocks drive the search loop, and the whole reply content goes back unmodified. Log the `model` field from each reply.
 - Vectors belong to the embedding model that made them. The model name is stored per notebook, and changing it requires `/reindex`.
 - Notebooks are fully isolated, each with one persistent chat. Deleting a notebook or document removes its chunks, rows and PDF copy.
 - Older chat turns than the last 3 are never sent.
@@ -123,7 +125,7 @@ Ctrl+C stops an answer without saving it: the CLI closes the `ask` generator and
 - Notebook contents are modeled as `source` rows (PDF is the first `kind`), so other kinds can be added later.
 - Fuel iX errors are shown as a plain message and the chat stays usable.
 - Never log the API key. Prompt and chunk text appear only at debug level.
-- Out of scope for now: MCP, agents that find content, servers, Android, OCR.
+- Out of scope for now: MCP, tools other than `search_notebook`, agents that fetch content from outside the notebook, servers, Android, OCR.
 
 ## Tests
 
@@ -133,7 +135,7 @@ There are four layers. Unit tests mock every Fuel iX call; CLI command tests run
 | --- | --- | --- |
 | Unit | Chunking and page metadata, notebook isolation, SQLite, rejecting PDFs with no text, CLI commands | None |
 | RAG | Top-5 hit rate on the expected page; weak matches for questions outside the docs | Embeddings |
-| Prompt eval | Answers stay grounded, cite pages and say "not found" when context is missing; rewrites stand alone | Claude |
+| Prompt eval | Answers stay grounded, cite pages and say "not found" when context is missing (saved excerpts, `tests/test_prompt_eval.py`); the model searches, cites and refuses end to end (`tests/test_agent_eval.py`) | Claude |
 | Integration | 10–15 end-to-end questions, graded by `claude-opus-5-5` against a reference answer and the expected page | Both |
 
 Until a baseline run sets thresholds, the RAG and integration tests print their numbers without failing. Store the test data (PDFs, questions, expected pages, reference answers, prompt-eval cases) in a language-neutral format (JSON or YAML). It is the acceptance suite for a planned Rust port; the port will not open data folders made by the Python version.

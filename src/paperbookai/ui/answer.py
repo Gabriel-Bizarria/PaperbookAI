@@ -8,7 +8,14 @@ from rich.spinner import Spinner
 from rich.text import Text
 from paperbookai.ask import is_not_found
 from paperbookai.errors import PaperbookError
-from paperbookai.models import HISTORY_TURNS, AnswerSources, Citation, Message, TextDelta
+from paperbookai.models import (
+    HISTORY_TURNS,
+    AnswerSources,
+    Citation,
+    Message,
+    SearchStarted,
+    TextDelta,
+)
 from paperbookai.ui.style import CODE_THEME, Core, strip_controls
 
 """Streaming an answer, printing a finished one with its sources, and saved chat history."""
@@ -133,6 +140,9 @@ def stream_answer(console: Console, core: Core, notebook_id: str, question: str)
             for event in answer:
                 if isinstance(event, TextDelta):
                     view.text += event.text
+                elif isinstance(event, SearchStarted):
+                    # Printed through the Live, so the line stays above the answer.
+                    _status(console, f"  Searching: {event.query}", "muted")
                 elif isinstance(event, AnswerSources):
                     citations = event.citations
                     uncited = event.uncited

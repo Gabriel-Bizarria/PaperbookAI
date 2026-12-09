@@ -250,5 +250,5 @@ def test_open_builds_and_closes_fuelix_client(config, monkeypatch):
 
 def test_open_does_not_close_passed_embedder(config):
     fake = FakeEmbedder()
-    fake.close = lambda: pytest.fail("closed")
+    setattr(fake, "close", lambda: pytest.fail("closed"))
     Paperbook.open(config, embedder=fake).close()

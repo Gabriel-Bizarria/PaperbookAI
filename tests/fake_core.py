@@ -118,7 +118,7 @@ class FakeCore:
         self.add_stages: list[IngestStage] = []
         self.reindex_steps: list[ReindexProgress] = []
         self.last_answer: ScriptedAnswer | None = None
-        self.raises: dict[str, Exception] = {}
+        self.raises: dict[str, BaseException] = {}
         self.calls: list[tuple] = []
 
     def _record(self, name: str, *args: object) -> None:

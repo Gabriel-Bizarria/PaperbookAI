@@ -1,12 +1,13 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from typing import Any, Protocol
 from paperbookai.models import (
+    AGENT_SYSTEM,
     ANSWER_SYSTEM,
     HISTORY_TURNS,
+    NOT_FOUND_CUTOFF,
     NOT_FOUND_REPLY,
-    REWRITE_SYSTEM,
     Citation,
     Message,
 )
@@ -44,6 +45,85 @@ class ChatClient(Protocol):
 def strip_markers(text: str) -> str:
     """Remove every [S...] marker group, with the blanks before it."""
     return _MARKER_WITH_BLANKS.sub("", text).strip()
+
+
+class SeenChunks:
+    """The chunks shown to the model in one answer, numbered in the order first seen.
+
+    Several searches can feed one answer, so a chunk's `[S<n>]` number cannot be its rank
+    in one search. A chunk seen again keeps its first number.
+    """
+
+    def __init__(self) -> None:
+        self._hits: list[ChunkHit] = []
+        self._numbers: dict[str, int] = {}
+
+    def add(self, hits: Sequence[ChunkHit]) -> list[tuple[int, ChunkHit]]:
+        """Number a batch of hits; the batch comes back in its own order."""
+        numbered: list[tuple[int, ChunkHit]] = []
+
+        for h in hits:
+            if h.id not in self._numbers:
+                self._hits.append(h)
+                self._numbers[h.id] = len(self._hits)
+            numbered.append((self._numbers[h.id], h))
+
+        return numbered
+
+    @property
+    def hits(self) -> tuple[ChunkHit, ...]:
+        """Every chunk seen, so that `hits[n - 1]` is the chunk numbered n."""
+        return tuple(self._hits)
+
+
+SEARCH_TOOL_NAME = "search_notebook"
+
+SEARCH_TOOL: dict[str, Any] = {
+    "name": SEARCH_TOOL_NAME,
+    "description": (
+        "Search the notebook's documents. Returns the most relevant excerpts, each with a "
+        "number like [S1], its file and its pages. Call it again with a different query "
+        "when the excerpts do not answer the question or the question has several parts."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "What to look for, written as a short standalone question or phrase.",
+            }
+        },
+        "required": ["query"],
+    },
+}
+
+NO_PASSAGES = "No relevant passages were found in this notebook for that query."
+EMPTY_QUERY = "Error: the query is empty. Give the text to search for."
+
+
+def run_search(
+    query: object,
+    retrieve: Callable[[str], Sequence[ChunkHit]],
+    seen: SeenChunks,
+    cutoff: float | None = None,
+) -> str:
+    """Run one `search_notebook` call and return the text for its tool result.
+
+    `retrieve` gives the hits for a query, best first. When the best one is below the
+    cutoff nothing is returned, as in the not-found rule. Otherwise every hit is numbered
+    through `seen`, so a chunk found again keeps its number.
+    """
+    if not isinstance(query, str) or not query.strip():
+        return EMPTY_QUERY
+
+    hits = retrieve(query.strip())
+
+    if not hits or hits[0].similarity < (NOT_FOUND_CUTOFF if cutoff is None else cutoff):
+        return NO_PASSAGES
+
+    return "\n\n".join(
+        f"[S{n}] {h.filename}, {_pages(h)}\n{h.text}" for n, h in seen.add(hits)
+    )
 
 
 def parse_citations(text: str, hits: Sequence[ChunkHit]) -> tuple[Citation, ...]:
@@ -87,16 +167,19 @@ def recent_turns(messages: Sequence[Message], n: int = HISTORY_TURNS) -> list[Tu
     return turns[-n:] if n > 0 else []
 
 
-def rewrite_request(
-    question: str, turns: Sequence[Turn], system: str = REWRITE_SYSTEM
+def ask_request(
+    question: str, turns: Sequence[Turn], system: str = AGENT_SYSTEM
 ) -> tuple[str, list[dict]]:
-    history = "\n\n".join(f"Question: {q}\nAnswer: {strip_markers(a)}" for q, a in turns)
+    """The first request of an answer: the recent turns, then the question. The model
+    finds the excerpts itself with `search_notebook`."""
+    messages: list[dict] = []
 
-    content = (
-        f"<conversation>\n{history}\n</conversation>\n\n"
-        f"<latest_question>\n{question}\n</latest_question>"
-    )
-    return system, [{"role": "user", "content": content}]
+    for q, a in turns:
+        messages.append({"role": "user", "content": q})
+        messages.append({"role": "assistant", "content": strip_markers(a)})
+
+    messages.append({"role": "user", "content": f"Question: {question}"})
+    return system, messages
 
 
 def _pages(hit: ChunkHit) -> str:

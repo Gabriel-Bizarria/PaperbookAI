@@ -13,14 +13,5 @@
     "pdf": "comprehensive_overview_of_llms.pdf",
     "excerpt_pages": [1, 2, 3],
     "question": "How many parallel attention heads does the base Transformer use?"
-  },
-  {
-    "id": "rewrite_attention_heads",
-    "kind": "rewrite",
-    "turns": [
-      ["What is the Transformer?", "The Transformer is a neural network architecture based solely on attention mechanisms."]
-    ],
-    "question": "How many attention heads does it use?",
-    "expect_terms": ["Transformer"]
   }
 ]

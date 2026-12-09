@@ -1,6 +1,7 @@
-from prompt_scoring import score_answer
+from prompt_scoring import score_answer, score_citations
 from rag_cases import RagCase
 
+from paperbookai.models import Citation
 from paperbookai.storage.vectors import ChunkHit
 
 
@@ -40,6 +41,31 @@ def test_cut_off_answer_is_not_correct():
 def test_out_of_scope_needs_the_refusal():
     assert score_answer(OUT, "Not found in this notebook.", "end_turn", HITS).correct
     assert not score_answer(OUT, "Pasta is boiled [S1].", "end_turn", HITS).correct
+
+
+def cite(filename, start, end, number=1):
+    return Citation("s", filename, start, end, number)
+
+
+def test_saved_citation_of_the_expected_page_is_correct():
+    assert score_citations(ANSWERABLE, "Eight [S1].", True, [cite("a.pdf", 4, 5)])
+
+
+def test_saved_citations_of_another_file_or_page_are_not_correct():
+    assert not score_citations(ANSWERABLE, "x [S1].", True, [cite("b.pdf", 5, 5)])
+    assert not score_citations(ANSWERABLE, "x [S1].", True, [cite("a.pdf", 1, 3)])
+    assert not score_citations(ANSWERABLE, "x.", True, [])
+
+
+def test_saved_answer_that_refuses_or_is_cut_off_is_not_correct():
+    cites = [cite("a.pdf", 5, 5)]
+    assert not score_citations(ANSWERABLE, "not found in this notebook", True, cites)
+    assert not score_citations(ANSWERABLE, "Eight [S1].", False, cites)
+
+
+def test_saved_out_of_scope_needs_the_refusal():
+    assert score_citations(OUT, "not found in this notebook", True, [])
+    assert not score_citations(OUT, "Pasta [S1].", True, [cite("a.pdf", 1, 1)])
 
 
 def test_expected_page_missing_from_excerpts():

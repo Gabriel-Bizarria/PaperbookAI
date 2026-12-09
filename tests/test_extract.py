@@ -82,6 +82,7 @@ def test_page_number_metadata_matches_position(name, count, real_extractions):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             chunks = pymupdf4llm.to_markdown(doc, page_chunks=True, use_ocr=False)
+    assert isinstance(chunks, list)  # page_chunks=True gives one dict per page
     for index, chunk in enumerate(chunks):
         assert chunk["metadata"]["page_number"] == index + 1
     assert len(real_extractions[name]) == count

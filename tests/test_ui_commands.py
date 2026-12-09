@@ -180,6 +180,7 @@ def test_remove_by_number_confirmed():
     ctx, core, _ = _setup(sources, confirm=[True])
     handle_line(ctx, "/remove 2")
     assert ("remove_source", sources[1].id) in core.calls
+    assert isinstance(ctx.prompts, ScriptedPrompts)
     assert ctx.prompts.asked[0][1] == "Remove b.pdf and its chunks?"
     assert "✓ Removed b.pdf" in _out(ctx)
 

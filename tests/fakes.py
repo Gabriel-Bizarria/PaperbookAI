@@ -53,54 +53,66 @@ class StreamEnd:
     model: str
     usage: dict = field(default_factory=dict)
     stop_reason: str | None = None
+    tool_uses: tuple = ()  # (id, name, input) for each tool_use block
 
 
-def _reply(text: str, model: str, stop_reason: str | None) -> SimpleNamespace:
+def _reply(
+    text: str, model: str, stop_reason: str | None, tool_uses: tuple = ()
+) -> SimpleNamespace:
     """Shaped like an Anthropic SDK Message: content blocks, model, stop_reason, usage."""
+    content = [SimpleNamespace(type="text", text=text)] if text else []
+    content += [
+        SimpleNamespace(type="tool_use", id=i, name=name, input=args)
+        for i, name, args in tool_uses
+    ]
     return SimpleNamespace(
-        content=[SimpleNamespace(type="text", text=text)] if text else [],
-        model=model, stop_reason=stop_reason, usage=SimpleNamespace(),
+        content=content, model=model, stop_reason=stop_reason, usage=SimpleNamespace(),
     )
 
 
-def rewrite_reply(text: str, stop_reason: str = "end_turn") -> SimpleNamespace:
-    return _reply(text, "claude-haiku-5-5", stop_reason)
-
-
 def stream_script(
-    *pieces: str, stop_reason: str = "end_turn", model: str = "claude-sonnet-5-5"
+    *pieces: str,
+    stop_reason: str = "end_turn",
+    model: str = "claude-sonnet-5-5",
+    tool_uses: tuple = (),
 ) -> list:
-    return [*(StreamText(p) for p in pieces), StreamEnd(model=model, stop_reason=stop_reason)]
+    end = StreamEnd(model=model, stop_reason=stop_reason, tool_uses=tool_uses)
+    return [*(StreamText(p) for p in pieces), end]
+
+
+def search_script(*queries: str, pieces: tuple = (), tool_id: str = "tu") -> list:
+    """A reply that calls `search_notebook` once for each query, then stops for the results."""
+    uses = tuple((f"{tool_id}{n}", "search_notebook", {"query": q}) for n, q in enumerate(queries, 1))
+    return stream_script(*pieces, stop_reason="tool_use", tool_uses=uses)
 
 
 def _call(kwargs: dict) -> tuple[str, list[dict], int, str | None]:
-    return kwargs["model"], kwargs["messages"], kwargs["max_tokens"], kwargs.get("system")
+    # A copy, because the ask loop appends to its own list after each call.
+    return kwargs["model"], list(kwargs["messages"]), kwargs["max_tokens"], kwargs.get("system")
 
 
 class FakeChat:
     """Scripted chat client shaped like the Anthropic SDK's `client.messages`.
 
-    `messages.create` pops rewrites; `messages.stream` pops scripts. An exception in a
-    script is raised when reached, from inside `text_stream`.
+    `messages.stream` pops scripts. An exception in a script is raised when reached, from
+    inside `text_stream`. The ask flow makes no one-shot calls, so `messages.create` fails.
     """
 
-    def __init__(self, rewrites: list | None = None, streams: list[list] | None = None) -> None:
-        self.rewrites = list(rewrites or [])
+    def __init__(self, streams: list[list] | None = None) -> None:
         self.streams = list(streams or [])
         self.message_calls: list[tuple[str, list[dict], int, str | None]] = []
         self.stream_calls: list[tuple[str, list[dict], int, str | None]] = []
+        self.stream_tools: list[list[dict] | None] = []  # the `tools` of each stream call
         self.closed_streams = 0
         self.messages = self
 
     def create(self, **kwargs) -> SimpleNamespace:
         self.message_calls.append(_call(kwargs))
-        item = self.rewrites.pop(0)
-        if isinstance(item, BaseException):
-            raise item
-        return item
+        raise AssertionError("the ask flow must not make one-shot calls")
 
     def stream(self, **kwargs) -> "_FakeStream":
         self.stream_calls.append(_call(kwargs))
+        self.stream_tools.append(kwargs.get("tools"))
         return _FakeStream(self.streams.pop(0), self)
 
 
@@ -131,7 +143,9 @@ class _FakeStream:
             if isinstance(item, BaseException):
                 raise item
             if isinstance(item, StreamEnd):
-                self._final = _reply("".join(self._texts), item.model, item.stop_reason)
+                self._final = _reply(
+                    "".join(self._texts), item.model, item.stop_reason, item.tool_uses
+                )
                 return
             self._texts.append(item.text)
             yield item.text

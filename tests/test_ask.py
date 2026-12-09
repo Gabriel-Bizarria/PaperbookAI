@@ -4,17 +4,20 @@ from pathlib import Path
 import httpx2
 import pymupdf
 import pytest
-from fakes import FakeChat, FakeEmbedder, StreamEnd, StreamText, rewrite_reply, stream_script
+from fakes import FakeChat, FakeEmbedder, StreamEnd, StreamText, search_script, stream_script
 
 from paperbookai.config import AppConfig, FuelixConfig
 from paperbookai.core import Paperbook
 from paperbookai.errors import AnswerCutOff, InvalidQuestion, ReindexNeeded
 from paperbookai.llm import FuelixError, FuelixLLM
+from paperbookai.ask import EMPTY_QUERY, NO_PASSAGES
 from paperbookai.models import (
+    MAX_SEARCHES,
     NOT_FOUND_REPLY,
     AnswerDone,
     AnswerSources,
     Citation,
+    SearchStarted,
     Source,
     TextDelta,
 )
@@ -35,6 +38,18 @@ def make_pdf(path: Path, texts: list[str]) -> Path:
             page.insert_textbox(pymupdf.Rect(72, 72, 520, 770), text)
     path.write_bytes(doc.tobytes())
     return path
+
+
+class QueryRetriever:
+    """Returns the hits chosen for each query, and records the queries."""
+
+    def __init__(self, by_query: dict[str, list[ChunkHit]]) -> None:
+        self.by_query = by_query
+        self.queries: list[str] = []
+
+    def retrieve(self, notebook, query, k):
+        self.queries.append(query)
+        return list(self.by_query[query])
 
 
 class StubRetriever:
@@ -92,64 +107,159 @@ def stub(book, hits: list[ChunkHit]) -> StubRetriever:
     return book._retriever
 
 
+def with_search(*scripts: list, query: str = "q") -> list[list]:
+    """A search turn, then the scripted replies: what a model does when it looks first."""
+    return [search_script(query), *scripts]
+
+
 def final_prompt(call) -> str:
     _model, messages, _max_tokens, _system = call
     return messages[-1]["content"]
 
 
-def test_first_question_skips_rewrite(book, nb, chat):
+def test_first_question_searches_then_answers(book, nb, chat):
     src = ingest(book, nb)
     stub(book, [hit(src, 1)])
-    chat.streams.append(stream_script("Yes [S1]."))
+    chat.streams += with_search(stream_script("Yes [S1]."))
     list(book.ask(nb.id, "What is attention?"))
     assert chat.message_calls == []
-    assert len(chat.stream_calls) == 1
-    model, _messages, max_tokens, _system = chat.stream_calls[0]
+    assert len(chat.stream_calls) == 2
+    model, messages, max_tokens, _system = chat.stream_calls[0]
     assert model == "claude-sonnet-5-5"
     assert max_tokens == 2048
+    assert messages == [{"role": "user", "content": "Question: What is attention?"}]
+    assert [t[0]["name"] for t in chat.stream_tools] == ["search_notebook"] * 2
 
 
-def test_follow_up_rewrites_with_haiku(book, nb, chat):
+def test_follow_up_sends_the_recent_turns_and_never_rewrites(book, nb, chat):
     src = ingest(book, nb)
-    retriever = stub(book, [hit(src, 1)])
-    chat.streams += [stream_script("It is a model [S1]."), stream_script("Eight [S1].")]
-    chat.rewrites.append(rewrite_reply("How many heads does the Transformer use?"))
+    stub(book, [hit(src, 1)])
+    chat.streams += with_search(stream_script("It is a model [S1]."))
+    chat.streams += with_search(stream_script("Eight [S1]."))
     list(book.ask(nb.id, "What is the Transformer?"))
     list(book.ask(nb.id, "How many heads does it use?"))
-    assert len(chat.message_calls) == 1
-    model, _messages, max_tokens, _system = chat.message_calls[0]
-    assert model == "claude-haiku-5-5"
-    assert max_tokens == 300
-    assert retriever.queries[-1] == "How many heads does the Transformer use?"
-    prompt = final_prompt(chat.stream_calls[-1])
-    assert "How many heads does it use?" in prompt
-    assert "How many heads does the Transformer use?" in prompt
+    assert chat.message_calls == []
+    messages = chat.stream_calls[2][1]
+    assert messages == [
+        {"role": "user", "content": "What is the Transformer?"},
+        {"role": "assistant", "content": "It is a model."},
+        {"role": "user", "content": "Question: How many heads does it use?"},
+    ]
 
 
-def test_rewrite_cut_off_falls_back_to_question(book, nb, chat, caplog):
+def test_search_results_go_back_as_a_tool_result(book, nb, chat):
     src = ingest(book, nb)
-    retriever = stub(book, [hit(src, 1)])
-    chat.streams += [stream_script("A model [S1]."), stream_script("Eight [S1].")]
-    chat.rewrites.append(rewrite_reply("How many heads does the", stop_reason="max_tokens"))
-    list(book.ask(nb.id, "What is the Transformer?"))
-    with caplog.at_level(logging.WARNING, logger="paperbookai.core"):
-        list(book.ask(nb.id, "How many heads does it use?"))
-    assert retriever.queries[-1] == "How many heads does it use?"
-    assert any(r.levelno == logging.WARNING and "rewrite" in r.getMessage().lower()
-               for r in caplog.records)
+    retriever = stub(book, [hit(src, 1), hit(src, 4)])
+    chat.streams += with_search(stream_script("Yes [S2]."), query="  heads  ")
+    list(book.ask(nb.id, "How many heads?"))
+    assert retriever.queries == ["heads"]
+    _model, messages, _max, _system = chat.stream_calls[1]
+    assert messages[-2]["role"] == "assistant"
+    assert messages[-2]["content"][0].type == "tool_use"
+    result = messages[-1]["content"][0]
+    assert messages[-1]["role"] == "user" and len(messages[-1]["content"]) == 1
+    assert result["type"] == "tool_result" and result["tool_use_id"] == "tu1"
+    assert result["content"] == (
+        f"[S1] {src.filename}, pages 1-2\nchunk text 1\n\n"
+        f"[S2] {src.filename}, pages 4-5\nchunk text 4"
+    )
 
 
-def test_below_cutoff_replies_not_found_without_claude(book, nb, chat):
+def test_two_searches_share_one_numbering(book, nb, chat):
+    src = ingest(book, nb)
+    by_query = {"a": [hit(src, 1), hit(src, 2)], "b": [hit(src, 2), hit(src, 9)]}
+    book._retriever = QueryRetriever(by_query)
+    chat.streams += [search_script("a"), search_script("b"), stream_script("Both [S1] [S3].")]
+    events = list(book.ask(nb.id, "Compare?"))
+    second = chat.stream_calls[2][1][-1]["content"][0]["content"]
+    assert second.startswith(f"[S2] {src.filename}, pages 2-3")
+    assert f"[S3] {src.filename}, pages 9-10" in second
+    assert [(c.number, c.page_start) for c in events[-2].citations] == [(1, 1), (3, 9)]
+
+
+def test_parallel_searches_answer_every_tool_use(book, nb, chat):
+    src = ingest(book, nb)
+    book._retriever = QueryRetriever({"a": [hit(src, 1)], "b": [hit(src, 2)]})
+    chat.streams += [search_script("a", "b"), stream_script("Done [S1] [S2].")]
+    list(book.ask(nb.id, "Compare?"))
+    results = chat.stream_calls[1][1][-1]["content"]
+    assert [r["tool_use_id"] for r in results] == ["tu1", "tu2"]
+    assert results[0]["content"].startswith("[S1]") and results[1]["content"].startswith("[S2]")
+
+
+def test_each_search_is_announced_before_its_result_is_used(book, nb, chat):
+    src = ingest(book, nb)
+    book._retriever = QueryRetriever({"a": [hit(src, 1)], "b": [hit(src, 2)]})
+    chat.streams += [search_script("a", "b"), stream_script("Done [S1].")]
+    events = list(book.ask(nb.id, "Compare?"))
+    assert events[:3] == [SearchStarted("a"), SearchStarted("b"), TextDelta("Done [S1].")]
+
+
+def test_unknown_tool_gets_an_error_result_and_no_search_event(book, nb, chat):
+    ingest(book, nb)
+    bad = stream_script(stop_reason="tool_use", tool_uses=(("x1", "delete_all", {}),))
+    chat.streams += [bad, stream_script("Sorry.")]
+    events = list(book.ask(nb.id, "q?"))
+    result = chat.stream_calls[1][1][-1]["content"][0]
+    assert result["is_error"] is True and "delete_all" in result["content"]
+    assert not any(isinstance(e, SearchStarted) for e in events)
+
+
+def test_blank_query_gets_an_error_result_and_no_search_event(book, nb, chat):
+    ingest(book, nb)
+    chat.streams += [search_script("   "), stream_script("Sorry.")]
+    events = list(book.ask(nb.id, "q?"))
+    assert chat.stream_calls[1][1][-1]["content"][0]["content"] == EMPTY_QUERY
+    assert not any(isinstance(e, SearchStarted) for e in events)
+
+
+def test_text_before_a_search_is_kept_with_a_gap(book, nb, chat):
+    src = ingest(book, nb)
+    stub(book, [hit(src, 1)])
+    chat.streams += [search_script("q", pieces=("Looking.",)), stream_script("Found [S1].")]
+    events = list(book.ask(nb.id, "q?"))
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["Looking.", "\n\n", "Found [S1]."]
+    assert book.list_messages(nb.id)[-1].text == "Looking.\n\nFound [S1]."
+
+
+def test_searching_stops_after_the_limit_and_the_last_round_has_no_tool(book, nb, chat):
+    src = ingest(book, nb)
+    stub(book, [hit(src, 1)])
+    chat.streams += [search_script("q")] * MAX_SEARCHES + [stream_script("Enough [S1].")]
+    list(book.ask(nb.id, "q?"))
+    assert len(chat.stream_calls) == MAX_SEARCHES + 1
+    assert all(t is not None for t in chat.stream_tools[:-1])
+    assert chat.stream_tools[-1] is None
+
+
+def test_still_searching_on_the_last_round_is_cut_off(book, nb, chat):
+    src = ingest(book, nb)
+    stub(book, [hit(src, 1)])
+    chat.streams += [search_script("q")] * (MAX_SEARCHES + 1)
+    with pytest.raises(AnswerCutOff):
+        list(book.ask(nb.id, "q?"))
+    assert book.list_messages(nb.id) == []
+
+
+def test_a_search_turn_cut_off_by_max_tokens_saves_nothing(book, nb, chat):
+    ingest(book, nb)
+    chat.streams += [stream_script("Looking", stop_reason="max_tokens")]
+    with pytest.raises(AnswerCutOff):
+        list(book.ask(nb.id, "q?"))
+    assert book.list_messages(nb.id) == []
+
+
+def test_search_below_cutoff_tells_the_model_nothing_was_found(book, nb, chat):
     src = ingest(book, nb)
     stub(book, [hit(src, 1, similarity=0.05)])
+    chat.streams += [search_script("capital of France"), stream_script(NOT_FOUND_REPLY)]
     events = list(book.ask(nb.id, "What is the capital of France?"))
+    assert chat.stream_calls[1][1][-1]["content"][0]["content"] == NO_PASSAGES
     saved = book.list_messages(nb.id)
-    assert events == [TextDelta(NOT_FOUND_REPLY), AnswerSources((), False),
-                      AnswerDone(saved[1])]
-    assert chat.stream_calls == []
+    assert events == [SearchStarted("capital of France"), TextDelta(NOT_FOUND_REPLY),
+                      AnswerSources((), False), AnswerDone(saved[1])]
     assert [m.role for m in saved] == ["user", "assistant"]
     assert saved[1].text == NOT_FOUND_REPLY
-    assert saved[1].model is None
     assert saved[1].citations == ()
 
 
@@ -167,12 +277,12 @@ def test_hit_without_source_row_is_dropped(book, nb, chat):
     ghost = Source(id="f" * 32, notebook_id=nb.id, kind="pdf", filename="gone.pdf",
                    sha256="0", pages=1, skipped_pages=(), created_at="x")
     stub(book, [hit(ghost, 1, 0.95, "ghost chunk"), hit(src, 2, 0.9, "real chunk")])
-    chat.streams.append(stream_script("Yes [S1]."))
+    chat.streams += with_search(stream_script("Yes [S1]."))
     events = list(book.ask(nb.id, "What is attention?"))
-    prompt = final_prompt(chat.stream_calls[0])
-    assert "[S1] attention_is_all_you_need_article.pdf" in prompt
-    assert "real chunk" in prompt
-    assert "ghost chunk" not in prompt and "gone.pdf" not in prompt and "[S2]" not in prompt
+    found = chat.stream_calls[1][1][-1]["content"][0]["content"]
+    assert found.startswith("[S1] attention_is_all_you_need_article.pdf")
+    assert "real chunk" in found
+    assert "ghost chunk" not in found and "gone.pdf" not in found and "[S2]" not in found
     assert events[-2].citations[0].source_id == src.id
 
 
@@ -180,26 +290,26 @@ def test_full_answer_events_and_saved_citations(book, nb, chat):
     src = ingest(book, nb)
     hits = [hit(src, 1, 0.9), hit(src, 4, 0.8), hit(src, 7, 0.7)]
     stub(book, hits)
-    chat.streams.append(stream_script("Uses 8 ", "heads [S2]."))
+    chat.streams += with_search(stream_script("Uses 8 ", "heads [S2]."))
     events = list(book.ask(nb.id, "How many heads?"))
-    assert events[:2] == [TextDelta("Uses 8 "), TextDelta("heads [S2].")]
+    assert events[:3] == [SearchStarted("q"), TextDelta("Uses 8 "), TextDelta("heads [S2].")]
     expected = (Citation(source_id=src.id, filename=src.filename, page_start=4, page_end=5,
                          number=2),)
-    assert events[2] == AnswerSources(expected, False)
-    assert isinstance(events[3], AnswerDone) and len(events) == 4
+    assert events[3] == AnswerSources(expected, False)
+    assert isinstance(events[4], AnswerDone) and len(events) == 5
     saved = book.list_messages(nb.id)
     assert [m.role for m in saved] == ["user", "assistant"]
     assert saved[0].text == "How many heads?" and saved[0].citations is None
     assert saved[1].text == "Uses 8 heads [S2]."
     assert saved[1].citations == expected
     assert saved[1].model == "claude-sonnet-5-5"
-    assert events[3].message == saved[1]
+    assert events[4].message == saved[1]
 
 
 def test_marker_split_across_pieces(book, nb, chat):
     src = ingest(book, nb)
     stub(book, [hit(src, 1), hit(src, 2)])
-    chat.streams.append(stream_script("x [S", "2]"))
+    chat.streams += with_search(stream_script("x [S", "2]"))
     events = list(book.ask(nb.id, "q?"))
     assert [c.number for c in events[-2].citations] == [2]
 
@@ -207,7 +317,7 @@ def test_marker_split_across_pieces(book, nb, chat):
 def test_uncited_answer_is_saved_and_flagged(book, nb, chat, caplog):
     src = ingest(book, nb)
     stub(book, [hit(src, n) for n in range(1, 6)])
-    chat.streams.append(stream_script("see [12] and [S9]"))
+    chat.streams += with_search(stream_script("see [12] and [S9]"))
     with caplog.at_level(logging.WARNING, logger="paperbookai.core"):
         events = list(book.ask(nb.id, "What does it say?"))
     assert events[-2] == AnswerSources((), True)
@@ -217,8 +327,7 @@ def test_uncited_answer_is_saved_and_flagged(book, nb, chat, caplog):
     assert warnings_
     assert not any("see [12]" in r.getMessage() for r in warnings_)
 
-    chat.rewrites.append(rewrite_reply("What else does it say?"))
-    chat.streams.append(stream_script("Not found in this notebook."))
+    chat.streams += with_search(stream_script("Not found in this notebook."))
     events = list(book.ask(nb.id, "What else?"))
     assert events[-2] == AnswerSources((), False)
     assert book.list_messages(nb.id)[-1].model == "claude-sonnet-5-5"
@@ -235,11 +344,11 @@ def collect_until(error, gen):
 def test_max_tokens_raises_cut_off_and_saves_nothing(book, nb, chat):
     src = ingest(book, nb)
     stub(book, [hit(src, 1)])
-    chat.streams.append(stream_script("Part one ", "part two", stop_reason="max_tokens"))
+    chat.streams += with_search(stream_script("Part one ", "part two", stop_reason="max_tokens"))
     events = collect_until(AnswerCutOff, book.ask(nb.id, "q?"))
-    assert events == [TextDelta("Part one "), TextDelta("part two")]
+    assert events == [SearchStarted("q"), TextDelta("Part one "), TextDelta("part two")]
     assert book.list_messages(nb.id) == []
-    assert chat.closed_streams == 1
+    assert chat.closed_streams == 2  # the search turn and the answer
 
 
 def test_unknown_stop_reason_raises_cut_off(book, nb, chat):
@@ -334,23 +443,25 @@ def test_error_after_text_saves_nothing_shows_text_once(sdk_book):
 def test_closing_generator_early_saves_nothing_and_closes_stream(book, nb, chat):
     src = ingest(book, nb)
     stub(book, [hit(src, 1)])
-    chat.streams.append(stream_script("one ", "two [S1]"))
+    chat.streams += with_search(stream_script("one ", "two [S1]"))
     gen = book.ask(nb.id, "q?")
-    assert next(gen) == TextDelta("one ")
+    assert [next(gen), next(gen)] == [SearchStarted("q"), TextDelta("one ")]
     gen.close()
     assert book.list_messages(nb.id) == []
-    assert chat.closed_streams == 1
+    assert chat.closed_streams == 2  # the search turn and the answer
 
 
 def test_closing_after_last_text_saves_nothing(book, nb, chat):
     src = ingest(book, nb)
     stub(book, [hit(src, 1)])
-    chat.streams.append(stream_script("one ", "two [S1]"))
+    chat.streams += with_search(stream_script("one ", "two [S1]"))
     gen = book.ask(nb.id, "q?")
-    assert [next(gen), next(gen)] == [TextDelta("one "), TextDelta("two [S1]")]
+    assert [next(gen) for _ in range(3)] == [
+        SearchStarted("q"), TextDelta("one "), TextDelta("two [S1]")
+    ]
     gen.close()
     assert book.list_messages(nb.id) == []
-    assert chat.closed_streams == 1
+    assert chat.closed_streams == 2  # the search turn and the answer
 
 
 def test_empty_question_rejected(book, nb, chat):
@@ -372,7 +483,7 @@ def test_non_ascii_question_kept(book, nb, chat):
     question = "Qual é a ideia principal do artigo?"
     src = ingest(book, nb)
     stub(book, [hit(src, 1)])
-    chat.streams.append(stream_script("A atenção [S1]."))
+    chat.streams += with_search(stream_script("A atenção [S1]."))
     list(book.ask(nb.id, question))
     assert f"Question: {question}" in final_prompt(chat.stream_calls[0])
     saved = book.list_messages(nb.id)
@@ -381,34 +492,33 @@ def test_non_ascii_question_kept(book, nb, chat):
 
 
 def test_single_chunk_notebook_answers(book, nb, chat, tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr("paperbookai.core.NOT_FOUND_CUTOFF", -1.0)
+    monkeypatch.setattr("paperbookai.ask.NOT_FOUND_CUTOFF", -1.0)
     src = book.add_pdf(nb.id, make_pdf(tmp_path / "one.pdf", [TEXT])).source
     assert len(book._vectors.query(nb.collection, [1.0] * 8, 100)) == 1
-    chat.streams.append(stream_script("A fox [S1]."))
+    chat.streams += with_search(stream_script("A fox [S1]."))
     with caplog.at_level(logging.WARNING):
         events = list(book.ask(nb.id, "What jumps?"))
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-    prompt = final_prompt(chat.stream_calls[0])
-    assert "[S1]" in prompt and "[S2]" not in prompt
+    found = chat.stream_calls[1][1][-1]["content"][0]["content"]
+    assert "[S1]" in found and "[S2]" not in found
     assert events[-2].citations[0].source_id == src.id
 
 
 def test_no_text_at_info(book, nb, chat, caplog):
     question = "zebraquokka question?"
     follow_up = "and the platypus one?"
-    standalone = "standalone narwhal question?"
     chunk = "axolotl chunk text"
     answer = "pangolin answer"
     src = ingest(book, nb)
     stub(book, [hit(src, 1, text=chunk)])
-    chat.streams += [stream_script(answer, " [S1]"), stream_script(answer)]  # 2nd is uncited
-    chat.rewrites.append(rewrite_reply(standalone))
+    chat.streams += with_search(stream_script(answer, " [S1]"))
+    chat.streams += with_search(stream_script(answer))  # uncited
     with caplog.at_level(logging.DEBUG):
         list(book.ask(nb.id, question))
         list(book.ask(nb.id, follow_up))
     loud = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
     assert any("answered" in m for m in loud)
-    for text in (question, follow_up, standalone, chunk, answer):
+    for text in (question, follow_up, chunk, answer):
         assert not any(text in m for m in loud), text
     quiet = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
     assert any(question in m for m in quiet)
@@ -417,9 +527,9 @@ def test_no_text_at_info(book, nb, chat, caplog):
 def test_one_info_line_per_ask_including_failures(book, nb, chat, caplog):
     src = ingest(book, nb)
     stub(book, [hit(src, 1)])
-    chat.streams += [stream_script("ok [S1]"), [StreamText("x"), FuelixError("boom")],
+    chat.streams += [*with_search(stream_script("ok [S1]")),
+                     [StreamText("x"), FuelixError("boom")],
                      stream_script("cut", stop_reason="max_tokens"), stream_script("a", "b")]
-    chat.rewrites += [rewrite_reply("q2"), rewrite_reply("q3"), rewrite_reply("q4")]
 
     def ask_lines():
         return [r.getMessage() for r in caplog.records
@@ -443,7 +553,7 @@ def test_one_info_line_per_ask_including_failures(book, nb, chat, caplog):
 def test_closing_after_save_keeps_answer_and_outcome(book, nb, chat, caplog):
     src = ingest(book, nb)
     stub(book, [hit(src, 1)])
-    chat.streams.append(stream_script("ok [S1]"))
+    chat.streams += with_search(stream_script("ok [S1]"))
     gen = book.ask(nb.id, "q?")
     with caplog.at_level(logging.INFO, logger="paperbookai.core"):
         while not isinstance(next(gen), AnswerSources):
@@ -457,20 +567,7 @@ def test_closing_after_save_keeps_answer_and_outcome(book, nb, chat, caplog):
 def test_empty_stream_model_falls_back_to_answer_model(book, nb, chat):
     src = ingest(book, nb)
     stub(book, [hit(src, 1)])
-    chat.streams.append(stream_script("Yes [S1].", model=""))
+    chat.streams += with_search(stream_script("Yes [S1].", model=""))
     list(book.ask(nb.id, "What is attention?"))
     saved = book.list_messages(nb.id)
     assert saved[-1].model == "claude-sonnet-5-5"
-
-
-def test_rewrite_error_propagates_and_saves_nothing(book, nb, chat):
-    src = ingest(book, nb)
-    stub(book, [hit(src, 1)])
-    chat.streams.append(stream_script("A model [S1]."))
-    list(book.ask(nb.id, "What is the Transformer?"))
-    saved_before = book.list_messages(nb.id)
-    chat.rewrites.append(FuelixError("rewrite failed"))
-    with pytest.raises(FuelixError):
-        list(book.ask(nb.id, "How many heads does it use?"))
-    assert len(chat.stream_calls) == 1
-    assert book.list_messages(nb.id) == saved_before
