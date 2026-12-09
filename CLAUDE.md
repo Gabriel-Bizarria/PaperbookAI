@@ -51,11 +51,12 @@ Layout of `src/paperbookai/`:
 questionary for the picker and dialogs, prompt_toolkit for the chat prompt, Rich for output; inline and styled like Claude Code. Colours are minimal: cyan markers, yellow warnings, red errors, everything else dim.
 
 - Arrow-key notebook picker: open, create, and a "Delete a notebook" entry that asks for confirmation.
-- Chat prompt with Tab completion; answers stream as live Markdown with their sources below.
+- Chat prompt with Tab completion and a dim hint while the line is empty; answers stream as live Markdown with their sources below.
 - Slash commands:
 
 | Command | Does |
 | --- | --- |
+| `/ask <question>` | Asks a question about the notebook's documents (text without a leading `/` is not sent) |
 | `/add <path>` | Adds a PDF |
 | `/docs` | Lists documents with page counts and skipped pages |
 | `/remove <document>` | Removes a document, after a confirmation |

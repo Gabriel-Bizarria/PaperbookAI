@@ -27,6 +27,9 @@ LineReader = Callable[[], str]
 
 HINT = "Add a PDF with /add <path>. /help lists commands."
 
+PLACEHOLDER = "Type /ask to make a question, /add to insert a new PDF or /help to know more commands"
+"""Shown dimmed in the chat prompt until something is typed."""
+
 # "Minimal" colours for questionary: the terminal's own text colour, bold and dim.
 _STYLE = questionary.Style(
     [
@@ -130,7 +133,10 @@ class _ChatCompleter(Completer):
 
 
 def make_line_reader() -> LineReader:
-    session: PromptSession[str] = PromptSession(completer=_ChatCompleter())
+    session: PromptSession[str] = PromptSession(
+        completer=_ChatCompleter(),
+        placeholder=FormattedText([("fg:ansibrightblack", PLACEHOLDER)]),
+    )
     message = FormattedText([("bold", "› ")])
     return lambda: session.prompt(message)
 

@@ -26,6 +26,7 @@ class ChatContext:
 
 
 COMMANDS: dict[str, str] = {
+    "/ask <question>": "Ask a question about this notebook's documents",
     "/add <path>": "Add a PDF to this notebook",
     "/docs": "List the documents",
     "/remove <document>": "Remove a document (its number from /docs or its filename)",
@@ -224,6 +225,15 @@ def cmd_reindex(ctx: ChatContext) -> None:
         _say(console, f"! {name}: skipped {noun} {_pages_text(pages)} (no text)", "warn")
 
 
+def cmd_ask(ctx: ChatContext, arg: str) -> None:
+    question = arg.strip()
+
+    if not question:
+        _say(ctx.console, "Usage: /ask <question>")
+        return
+    stream_answer(ctx.console, ctx.core, ctx.notebook.id, question)
+
+
 def cmd_help(ctx: ChatContext) -> None:
     width = max(len(usage) for usage in COMMANDS)
 
@@ -232,7 +242,7 @@ def cmd_help(ctx: ChatContext) -> None:
         line.append(usage.ljust(width), style="bold")
         line.append(f"  {text}")
         ctx.console.print(line)
-    _say(ctx.console, "Anything else is a question about this notebook's documents.", "muted")
+    _say(ctx.console, "Text without a leading / is not sent anywhere; start a question with /ask.", "muted")
 
 
 def handle_line(ctx: ChatContext, line: str) -> bool:
@@ -242,14 +252,16 @@ def handle_line(ctx: ChatContext, line: str) -> bool:
     if not line:
         return True
     if not line.startswith("/"):
-        stream_answer(ctx.console, ctx.core, ctx.notebook.id, line)
+        _say(ctx.console, "Start a question with /ask. /help lists commands.", "muted")
         return True
     
     name, _, arg = line.partition(" ")
     
     if name == "/back":
         return False
-    if name == "/add":
+    if name == "/ask":
+        cmd_ask(ctx, arg)
+    elif name == "/add":
         cmd_add(ctx, arg)
     elif name == "/docs":
         cmd_docs(ctx)

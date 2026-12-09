@@ -73,9 +73,11 @@ class VectorStore:
 
         for i in range(0, len(chunks), step):
             batch = chunks[i : i + step]
+            embeddings: list[Sequence[float]] = [c.embedding for c in batch]
+            
             col.add(
                 ids=[c.id for c in batch],
-                embeddings=[c.embedding for c in batch],
+                embeddings=embeddings,
                 documents=[c.text for c in batch],
                 metadatas=[
                     {

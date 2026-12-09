@@ -286,7 +286,7 @@ def test_help_lists_commands():
     out = _out(ctx)
     for usage, text in COMMANDS.items():
         assert usage in out and text in out
-    assert "Anything else is a question about this notebook's documents." in out
+    assert "start a question with /ask" in out
 
 
 def test_help_names_are_not_cyan():
@@ -311,10 +311,28 @@ def test_control_characters_are_stripped_from_filenames_and_errors(tmp_path):
     assert "a[31m.pdf" in out and "Cannot [2Jreindex" in out
 
 
-def test_back_returns_false_question_goes_to_stream():
+def test_back_returns_false_and_blank_does_nothing():
     ctx, core, nb = _setup()
     assert handle_line(ctx, "/back") is False
     assert handle_line(ctx, "   ") is True
     assert not core.calls
-    assert handle_line(ctx, "what?") is True
+
+
+def test_ask_sends_the_question_to_the_stream():
+    ctx, core, nb = _setup()
+    assert handle_line(ctx, "/ask  what?  ") is True
     assert ("ask", nb.id, "what?") in core.calls
+
+
+def test_ask_without_a_question_shows_usage():
+    ctx, core, _ = _setup()
+    handle_line(ctx, "/ask")
+    assert "Usage: /ask <question>" in _out(ctx)
+    assert not core.calls
+
+
+def test_text_without_a_command_is_not_asked():
+    ctx, core, _ = _setup()
+    handle_line(ctx, "what?")
+    assert "Start a question with /ask." in _out(ctx)
+    assert not core.calls

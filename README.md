@@ -4,7 +4,7 @@ A local CLI where you keep notebooks, attach PDFs to them, and ask questions ans
 
 ## Usage
 
-Run `uv run paperbookai` in a terminal. Pick or create a notebook, add PDFs with `/add <path>`, and ask questions; `/help` lists the commands. Install the command with `uv tool install .`.
+Run `uv run paperbookai` in a terminal. Pick or create a notebook, add PDFs with `/add <path>`, and ask questions with `/ask <question>`; `/help` lists the commands. Install the command with `uv tool install .`.
 
 ## Setup
 

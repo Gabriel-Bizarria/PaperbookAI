@@ -175,9 +175,9 @@ def _raiser(exc):
 
 
 FAILURES = {
-    "embed-fuelix": lambda b, f, mp: setattr(f, "fail_on_call", 1),
-    "embed-ctrl-c": lambda b, f, mp: (setattr(f, "fail_on_call", 1),
-                                      setattr(f, "error", KeyboardInterrupt())),
+    "embed-fuelix": lambda b, f, mp: mp.setattr(f, "fail_on_call", 1),
+    "embed-ctrl-c": lambda b, f, mp: (mp.setattr(f, "fail_on_call", 1),
+                                      mp.setattr(f, "error", KeyboardInterrupt())),
     "save-oserror": lambda b, f, mp: mp.setattr(b._files, "save", _raiser(OSError("disk full"))),
     "vectors-runtime": lambda b, f, mp: mp.setattr(b._vectors, "add", _raiser(RuntimeError("boom"))),
     "vectors-ctrl-c": lambda b, f, mp: mp.setattr(b._vectors, "add", _raiser(KeyboardInterrupt())),

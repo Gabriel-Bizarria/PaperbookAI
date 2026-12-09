@@ -9,7 +9,7 @@ with warnings.catch_warnings():
     # PyMuPDF's SWIG module warns on import; under `-W error` that segfaults.
     warnings.simplefilter("ignore")
     import pymupdf
-    import pymupdf4llm
+    import pymupdf4llm  # type: ignore[import-untyped]
 from paperbookai.errors import IngestError, InvalidPdf, NoTextInPdf
 from paperbookai.llm import EmbeddingResult
 from paperbookai.models import IngestStage

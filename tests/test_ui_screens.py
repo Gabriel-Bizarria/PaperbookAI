@@ -303,8 +303,16 @@ def _complete(text):
 
 def test_completer_offers_command_names_and_paths(tmp_path):
     assert _complete("/h") == ["/help"]
+    assert _complete("/as") == ["/ask"]
     assert _complete("/re") == ["/remove", "/reindex"]
     (tmp_path / "paper.pdf").write_text("x")
     assert _complete(f"/add {tmp_path}/pa") == ["per.pdf"]
     assert _complete("what is /h") == []
     assert _complete("/docs x") == []
+
+
+def test_chat_prompt_has_a_dim_hint_for_the_empty_line():
+    from paperbookai.ui.screens import PLACEHOLDER
+
+    for command in ("/ask", "/add", "/help"):
+        assert command in PLACEHOLDER

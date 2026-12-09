@@ -3,7 +3,7 @@ import warnings
 from pathlib import Path
 
 import pymupdf
-import pymupdf4llm
+import pymupdf4llm  # type: ignore[import-untyped]
 import pytest
 
 from paperbookai.errors import InvalidPdf, NoTextInPdf
