@@ -1,21 +1,40 @@
-"""Colours, the console factory and the protocols the UI depends on."""
-
 import re
-from typing import Any, Protocol
-
+from collections.abc import Generator
+from typing import Any, Protocol, cast
 from rich.console import Console
+from rich.syntax import ANSISyntaxTheme
 from rich.theme import Theme
+from paperbookai.models import AnswerEvent, Message, Notebook, Source
 
-from paperbookai.models import Notebook, Source
+"""Colours, the console factory and the protocols the UI depends on."""
 
 THEME = Theme(
     {
         "marker": "cyan",
         "warn": "yellow",
         "error": "red",
+        "prompt": "bold",
         "muted": "dim",
+        "markdown.code": "cyan",
+        # Rich's Markdown adds colour of its own; "Minimal" keeps cyan for citation markers.
+        "markdown.code_block": "none",
+        "markdown.block_quote": "none",
+        "markdown.list": "none",
+        "markdown.item.number": "none",
+        "markdown.h2": "underline",
+        "markdown.h3": "bold",
+        "markdown.h4": "italic",
+        "markdown.link": "none",
+        "markdown.link_url": "underline",
+        "markdown.table.border": "none",
+        "markdown.table.header": "bold",
+        "markdown.kbd": "bold",
     }
 )
+
+# A code theme without colours or a background band, so fenced code reads on any terminal.
+# Markdown types `code_theme` as str but hands it to Syntax, which takes a theme object too.
+CODE_THEME = cast(str, ANSISyntaxTheme({}))
 
 # C0 and C1 control characters except newline and tab; ESC is how terminals take commands.
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -41,6 +60,10 @@ class Core(Protocol):
     def delete_notebook(self, notebook_id: str) -> None: ...
 
     def list_sources(self, notebook_id: str) -> list[Source]: ...
+
+    def list_messages(self, notebook_id: str) -> list[Message]: ...
+
+    def ask(self, notebook_id: str, question: str) -> Generator[AnswerEvent, None, None]: ...
 
 
 class Prompts(Protocol):

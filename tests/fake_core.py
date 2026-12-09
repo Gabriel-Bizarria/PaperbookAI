@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from paperbookai.models import Notebook, Source
+from paperbookai.models import AnswerEvent, Citation, Message, Notebook, Source
 
 
 def make_notebook(name: str, id: str | None = None) -> Notebook:
@@ -35,6 +35,59 @@ def make_source(
     )
 
 
+def make_citation(n: int, filename: str = "a.pdf", start: int = 1, end: int = 1) -> Citation:
+    return Citation(
+        source_id=f"src-{filename}",
+        filename=filename,
+        page_start=start,
+        page_end=end,
+        number=n,
+    )
+
+
+class ScriptedAnswer:
+    """What `FakeCore.ask` returns: yields the script, then stops."""
+
+    def __init__(self, core: "FakeCore", notebook_id: str, question: str, script: list) -> None:
+        self._core = core
+        self._notebook_id = notebook_id
+        self._question = question
+        self._script = list(script)
+        self._text = ""
+        self.closed = False
+
+    def __iter__(self) -> "ScriptedAnswer":
+        return self
+
+    def __next__(self) -> AnswerEvent:
+        while True:
+            if self.closed or not self._script:
+                raise StopIteration
+            item = self._script.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            if item == "save":
+                self._save()
+                continue
+            text = getattr(item, "text", None)
+            if isinstance(text, str):
+                self._text += text
+            return item
+
+    def _save(self) -> None:
+        messages = self._core.messages.setdefault(self._notebook_id, [])
+        now = "2026-12-07T10:00:00+00:00"
+        messages.append(
+            Message(uuid4().hex, self._notebook_id, "user", self._question, None, None, now)
+        )
+        messages.append(
+            Message(uuid4().hex, self._notebook_id, "assistant", self._text, None, None, now)
+        )
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class FakeCore:
     """Records calls; `raises` maps a method name to the error it raises."""
 
@@ -42,9 +95,13 @@ class FakeCore:
         self,
         notebooks: list[Notebook] | None = None,
         sources: dict[str, list[Source]] | None = None,
+        messages: dict[str, list[Message]] | None = None,
     ) -> None:
         self.notebooks = list(notebooks or [])
         self.sources = dict(sources or {})
+        self.messages = dict(messages or {})
+        self.ask_script: list = []
+        self.last_answer: ScriptedAnswer | None = None
         self.raises: dict[str, Exception] = {}
         self.calls: list[tuple] = []
 
@@ -66,10 +123,22 @@ class FakeCore:
     def delete_notebook(self, notebook_id: str) -> None:
         self._record("delete_notebook", notebook_id)
         self.notebooks = [nb for nb in self.notebooks if nb.id != notebook_id]
+        self.sources.pop(notebook_id, None)
+        self.messages.pop(notebook_id, None)
 
     def list_sources(self, notebook_id: str) -> list[Source]:
         self._record("list_sources", notebook_id)
         return list(self.sources.get(notebook_id, []))
+
+    def list_messages(self, notebook_id: str) -> list[Message]:
+        self._record("list_messages", notebook_id)
+        return list(self.messages.get(notebook_id, []))
+
+    def ask(self, notebook_id: str, question: str) -> ScriptedAnswer:
+        self._record("ask", notebook_id, question)
+        answer = ScriptedAnswer(self, notebook_id, question, self.ask_script)
+        self.last_answer = answer
+        return answer
 
 
 class ScriptedPrompts:

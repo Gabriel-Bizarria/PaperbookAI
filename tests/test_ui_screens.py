@@ -1,11 +1,14 @@
 import pytest
 from fake_core import FakeCore, ScriptedPrompts, make_notebook, make_source
 from paperbookai.errors import DuplicateNotebookName
+from paperbookai.models import Message
+from paperbookai.ui.commands import ChatContext
 from paperbookai.ui.screens import (
     DELETE,
     NEW,
     QUIT,
     QuestionaryPrompts,
+    chat_loop,
     picker_loop,
 )
 from paperbookai.ui.style import SEPARATOR, make_console
@@ -136,6 +139,74 @@ def test_picker_hides_delete_without_notebooks():
     assert [value for _, value in _picker_choices(prompts)] == [NEW, QUIT]
 
 
+def _chat(nb, core, lines):
+    console = _console()
+    ctx = ChatContext(core, ScriptedPrompts(), console, nb)
+    script = list(lines)
+
+    def read_line():
+        item = script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    chat_loop(ctx, read_line)
+    return console.export_text(), script
+
+
+def _msg(nb, role, text):
+    return Message("id", nb.id, role, text, None, None, "2026-12-07T10:00:00+00:00")
+
+
+def test_chat_loop_header_history_and_hint():
+    nb = make_notebook("[bold]Physics")
+    messages = [_msg(nb, "user", "what is spin?"), _msg(nb, "assistant", "Angular momentum.")]
+    out, _ = _chat(nb, FakeCore([nb], messages={nb.id: messages}), ["/back"])
+    first = out.splitlines()[0]
+    assert "[bold]Physics" in first and "─" in first
+    assert "› what is spin?" in out and "Angular momentum." in out
+
+
+def test_chat_header_strips_control_characters():
+    nb = make_notebook("Phys\x1b[2Jics")
+    out, _ = _chat(nb, FakeCore([nb]), ["/back"])
+    assert "\x1b" not in out and "Phys[2Jics" in out.splitlines()[0]
+
+
+@pytest.mark.parametrize("lines", [["/back", "/help"], [EOFError(), "/help"]])
+def test_chat_loop_back_and_ctrl_d(lines):
+    nb = make_notebook("Physics")
+    out, left = _chat(nb, FakeCore([nb]), lines)
+    assert left == ["/help"]
+    assert "Show this list" not in out
+
+
+def test_chat_loop_ctrl_c_at_prompt_keeps_going():
+    nb = make_notebook("Physics")
+    out, left = _chat(nb, FakeCore([nb]), [KeyboardInterrupt(), "/help", "/back"])
+    assert left == []
+    assert "Show this list" in out
+
+
+def test_chat_loop_ctrl_c_in_a_command_keeps_going(monkeypatch):
+    import paperbookai.ui.screens as screens
+
+    real = screens.handle_line
+    calls = []
+
+    def handle(ctx, line):
+        calls.append(line)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return real(ctx, line)
+
+    monkeypatch.setattr(screens, "handle_line", handle)
+    nb = make_notebook("Physics")
+    out, left = _chat(nb, FakeCore([nb]), ["/help", "/help", "/back"])
+    assert calls == ["/help", "/help", "/back"] and left == []
+    assert "Show this list" in out
+
+
 # QuestionaryPrompts, driven through prompt_toolkit's pipe input.
 
 
@@ -211,3 +282,18 @@ def test_picker_ctrl_d_quits_through_questionary(pipe):
 
     inp.send_text("\x04\r")
     picker_loop(core, prompts, _console(), open_chat)
+
+
+def _complete(text):
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+
+    from paperbookai.ui.screens import _ChatCompleter
+
+    return [c.text for c in _ChatCompleter().get_completions(Document(text), CompleteEvent())]
+
+
+def test_completer_offers_command_names_only_at_the_start():
+    assert _complete("/h") == ["/help"]
+    assert _complete("what is /h") == []
+    assert _complete("/help x") == []

@@ -1,20 +1,29 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 import questionary
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.document import Document
+from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent, merge_key_bindings
 from rich.cells import cell_len
 from rich.console import Console
 from rich.text import Text
 from paperbookai.errors import PaperbookError
 from paperbookai.models import Notebook
+from paperbookai.ui.answer import print_history
+from paperbookai.ui.commands import COMMANDS, ChatContext, handle_line
 from paperbookai.ui.style import SEPARATOR, Core, Prompts, strip_controls
 
-"""The notebook picker and the real prompts it runs on."""
+"""The notebook picker, the chat loop and the real prompts they run on."""
 
 # The values of the picker's fixed entries.
 NEW: object = object()
 DELETE: object = object()
 QUIT: object = object()
+
+LineReader = Callable[[], str]
+"""Returns a typed line; raises EOFError on Ctrl+D and KeyboardInterrupt on Ctrl+C."""
 
 # "Minimal" colours for questionary: the terminal's own text colour, bold and dim.
 _STYLE = questionary.Style(
@@ -98,6 +107,28 @@ class QuestionaryPrompts:
         return answer is True
 
 
+class _ChatCompleter(Completer):
+    """Command names after `/`."""
+
+    def __init__(self) -> None:
+        self._names = [usage.split()[0] for usage in COMMANDS]
+
+    def get_completions(
+        self, document: Document, complete_event: CompleteEvent
+    ) -> Iterable[Completion]:
+        text = document.text_before_cursor
+        if text.startswith("/") and " " not in text:
+            for name in self._names:
+                if name.startswith(text):
+                    yield Completion(name, start_position=-len(text))
+
+
+def make_line_reader() -> LineReader:
+    session: PromptSession[str] = PromptSession(completer=_ChatCompleter())
+    message = FormattedText([("bold", "› ")])
+    return lambda: session.prompt(message)
+
+
 def _say(console: Console, text: str, style: str | None = None) -> None:
     console.print(Text(strip_controls(text), style=style or ""))
 
@@ -108,6 +139,33 @@ def _header(console: Console, name: str) -> None:
     line.append(" ")
     line.append("─" * max(3, console.width - cell_len(line.plain)))
     console.print(line, no_wrap=True, overflow="crop")
+
+
+def chat_loop(ctx: ChatContext, read_line: LineReader) -> None:
+    console = ctx.console
+    _header(console, ctx.notebook.name)
+    console.print()
+
+    try:
+        print_history(console, ctx.core.list_messages(ctx.notebook.id))
+    except PaperbookError as exc:
+        _say(console, str(exc), "error")
+    while True:
+        try:
+            line = read_line()
+        except KeyboardInterrupt:
+            continue
+        except EOFError:
+            return
+        
+        try:
+            if not handle_line(ctx, line):
+                return
+        except KeyboardInterrupt:
+            pass
+        
+        if line.strip():
+            console.print()
 
 
 def _doc_count(n: int) -> str:
@@ -166,7 +224,7 @@ def _delete(core: Core, prompts: Prompts, console: Console) -> None:
 
 
 def picker_loop(
-    core: Core, prompts: Prompts, console: Console, open_notebook: Callable[[Notebook], None]
+    core: Core, prompts: Prompts, console: Console, open_chat: Callable[[Notebook], None]
 ) -> None:
     """Pick, create or delete notebooks until Quit (or a cancelled picker)."""
     while True:
@@ -178,17 +236,18 @@ def picker_loop(
         if choice is NEW:
             nb = _create(core, prompts, console)
             if nb is not None:
-                open_notebook(nb)
+                open_chat(nb)
         elif choice is DELETE:
             _delete(core, prompts, console)
         elif isinstance(choice, Notebook):
-            open_notebook(choice)
+            open_chat(choice)
 
 
 def interactive(core: Core, console: Console) -> None:
+    prompts = QuestionaryPrompts()
     picker_loop(
         core,
-        QuestionaryPrompts(),
+        prompts,
         console,
-        open_notebook=lambda nb: _header(console, nb.name),
+        open_chat=lambda nb: chat_loop(ChatContext(core, prompts, console, nb), make_line_reader()),
     )
