@@ -37,7 +37,7 @@ def test_setup_twice_does_not_duplicate_lines(tmp_path):
 
 def test_noisy_libraries_set_to_warning(tmp_path):
     setup_logging(tmp_path, "DEBUG")
-    for name in ("httpx", "anthropic", "openai", "httpx2"):
+    for name in ("chromadb", "httpx", "anthropic", "openai", "httpx2"):
         assert logging.getLogger(name).level == logging.WARNING, name
 
 

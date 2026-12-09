@@ -2,7 +2,7 @@
 
 One rotating file handler serves two loggers: the `paperbookai` logger, at the
 configured level, and the root logger, where it takes only WARNING and above
-from third-party libraries (the anthropic and openai SDKs, httpx, ...).
+from third-party libraries (chromadb, the anthropic and openai SDKs, httpx, ...).
 Nothing goes to the console.
 """
 
@@ -74,7 +74,7 @@ def setup_logging(
 
     logging.getLogger().addHandler(handler)  # third-party WARNING+ via propagation
 
-    for noisy in ("httpx", "anthropic", "openai", "httpx2"):
+    for noisy in ("chromadb", "httpx", "anthropic", "openai", "httpx2"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
     return log
