@@ -2,7 +2,14 @@ import re
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from typing import Any, Protocol
-from paperbookai.models import HISTORY_TURNS, NOT_FOUND_REPLY, Citation, Message
+from paperbookai.models import (
+    ANSWER_SYSTEM,
+    HISTORY_TURNS,
+    NOT_FOUND_REPLY,
+    REWRITE_SYSTEM,
+    Citation,
+    Message,
+)
 from paperbookai.storage.vectors import ChunkHit
 
 """Ask flow, pure parts: prompt builders and the citation-marker reader."""
@@ -13,28 +20,6 @@ Turn = tuple[str, str]  # a question and its answer
 _MARKER_GROUP = re.compile(r"\[\s*S\s*\d+(?:\s*,\s*S\s*\d+)*\s*\]", re.IGNORECASE)
 _MARKER_WITH_BLANKS = re.compile(r"[ \t]*" + _MARKER_GROUP.pattern, re.IGNORECASE)
 _MARKER_NUMBER = re.compile(r"S\s*(\d+)", re.IGNORECASE)
-
-REWRITE_SYSTEM = (
-    "Rewrite the user's latest question into one that stands on its own. "
-    "Use the earlier conversation only to resolve references such as pronouns "
-    "and phrases like 'the second paper'. Keep the question's language. "
-    "Output only the standalone question, with no preface or explanation."
-)
-
-
-#TODO: Evaluate this prompt and check if we can improve the output of the model.
-ANSWER_SYSTEM = f"""\
-You answer questions about a notebook of documents. You get numbered \
-excerpts, each starting with a marker such as [S1], then the file name and pages.
-
-Rules:
-- Answer only from the excerpts. Do not use outside knowledge.
-- Cite every claim with one or more markers placed right after it, for example \
-[S2] or [S1][S3]. Use only the markers of the excerpts you were given, exactly \
-in the form [S<number>].
-- If the excerpts do not contain the answer, reply exactly "{NOT_FOUND_REPLY}" \
-and nothing else. Keep that phrase in English.
-- Otherwise answer in the language of the question."""
 
 
 class ChatMessages(Protocol):
@@ -102,14 +87,16 @@ def recent_turns(messages: Sequence[Message], n: int = HISTORY_TURNS) -> list[Tu
     return turns[-n:] if n > 0 else []
 
 
-def rewrite_request(question: str, turns: Sequence[Turn]) -> tuple[str, list[dict]]:
+def rewrite_request(
+    question: str, turns: Sequence[Turn], system: str = REWRITE_SYSTEM
+) -> tuple[str, list[dict]]:
     history = "\n\n".join(f"Question: {q}\nAnswer: {strip_markers(a)}" for q, a in turns)
 
     content = (
         f"<conversation>\n{history}\n</conversation>\n\n"
         f"<latest_question>\n{question}\n</latest_question>"
     )
-    return REWRITE_SYSTEM, [{"role": "user", "content": content}]
+    return system, [{"role": "user", "content": content}]
 
 
 def _pages(hit: ChunkHit) -> str:
@@ -124,6 +111,8 @@ def answer_request(
     standalone: str,
     hits: Sequence[ChunkHit],
     turns: Sequence[Turn],
+    system: str = ANSWER_SYSTEM,
+    tagged: bool = False,
 ) -> tuple[str, list[dict]]:
     messages: list[dict] = []
 
@@ -131,14 +120,22 @@ def answer_request(
         messages.append({"role": "user", "content": q})
         messages.append({"role": "assistant", "content": strip_markers(a)})
 
-    excerpts = "\n\n".join(
-        f"[S{i}] {h.filename}, {_pages(h)}\n{h.text}" for i, h in enumerate(hits, start=1)
-    )
+    if tagged:
+        label = "Passages"
+        excerpts = "\n\n".join(
+            f"<chunk-S{i}>\n{h.filename}, {_pages(h)}\n{h.text}\n</chunk-S{i}>"
+            for i, h in enumerate(hits, start=1)
+        )
+    else:
+        label = "Excerpts"
+        excerpts = "\n\n".join(
+            f"[S{i}] {h.filename}, {_pages(h)}\n{h.text}" for i, h in enumerate(hits, start=1)
+        )
 
-    content = f"Excerpts:\n\n{excerpts}\n\nQuestion: {question}"
+    content = f"{label}:\n\n{excerpts}\n\nQuestion: {question}"
 
     if standalone != question:
         content += f"\n\nThe same question, standalone: {standalone}"
 
     messages.append({"role": "user", "content": content})
-    return ANSWER_SYSTEM, messages
+    return system, messages

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DATA = Path(__file__).parent / "data"
+HARD_CASES_PATH = DATA / "prompt_eval" / "hard_cases.json"
 KINDS = {"answerable", "out_of_scope"}
 
 

@@ -17,6 +17,46 @@ NOT_FOUND_REPLY = "not found in this notebook"
 REWRITE_MAX_TOKENS = 300
 ANSWER_MAX_TOKENS = 2048
 
+REWRITE_SYSTEM = (
+    "Rewrite the user's latest question into one that stands on its own. "
+    "Use the earlier conversation only to resolve references such as pronouns "
+    "and phrases like 'the second paper'. Keep the question's language. "
+    "Output only the standalone question, with no preface or explanation."
+)
+
+
+ANSWER_SYSTEM = f"""\
+You answer questions about a notebook of documents. You get numbered \
+excerpts, each starting with a marker such as [S1], then the file name and pages.
+
+Rules:
+- Answer only from the excerpts. Do not use outside knowledge.
+- Cite every claim with one or more markers placed right after it, for example \
+[S2] or [S1][S3]. Use only the markers of the excerpts you were given, exactly \
+in the form [S<number>].
+- If the excerpts do not contain the answer, reply exactly "{NOT_FOUND_REPLY}" \
+and nothing else. Keep that phrase in English.
+- Otherwise answer in the language of the question.
+
+Examples:
+
+Excerpts:
+
+[S1] sensor-guide.pdf, page 3
+The Falcon-9 sensor samples at 40 Hz and keeps readings in a ring buffer of 512 entries.
+
+[S2] sensor-guide.pdf, page 4
+Calibration must be repeated every 6 months, or after any firmware update.
+
+Question: How often must the sensor be calibrated?
+Answer: Calibration must be repeated every 6 months, and also after any firmware update [S2].
+
+Question: What is the sampling rate and how big is the buffer?
+Answer: The sensor samples at 40 Hz [S1] and keeps readings in a ring buffer of 512 entries [S1].
+
+Question: How much does the sensor cost?
+Answer: {NOT_FOUND_REPLY}"""
+
 
 class IngestStage(StrEnum):
     READING = "reading"

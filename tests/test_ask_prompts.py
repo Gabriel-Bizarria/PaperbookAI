@@ -6,7 +6,7 @@ from paperbookai.ask import (
     rewrite_request,
     strip_markers,
 )
-from paperbookai.models import Message
+from paperbookai.models import ANSWER_SYSTEM, REWRITE_SYSTEM, Message
 from paperbookai.storage.vectors import ChunkHit
 
 
@@ -122,3 +122,18 @@ def test_rewrite_request_holds_turns_and_question():
     for text in ("first q", "first a", "second q", "second a", "latest q"):
         assert text in content
     assert "only" in system.lower()
+
+
+def test_system_prompt_defaults_and_can_be_replaced():
+    assert answer_request("q", "q", HITS, [])[0] == ANSWER_SYSTEM
+    assert rewrite_request("q", [])[0] == REWRITE_SYSTEM
+    assert answer_request("q", "q", HITS, [], system="custom")[0] == "custom"
+    assert rewrite_request("q", [], system="custom")[0] == "custom"
+
+
+def test_answer_request_tagged_excerpts():
+    _, messages = answer_request("q", "q", HITS[:2], [], tagged=True)
+    content = messages[-1]["content"]
+    assert content.startswith("Passages:\n\n<chunk-S1>\nf1.pdf, page 1\nchunk text 1\n</chunk-S1>")
+    assert "<chunk-S2>\nf2.pdf, page 2\nchunk text 2\n</chunk-S2>" in content
+    assert "[S1]" not in content and content.endswith("Question: q")

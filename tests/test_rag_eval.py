@@ -13,8 +13,9 @@ splits at headings first and cuts long sections to 350 tokens (see rag_chunkers.
 import os
 
 import pytest
-from rag_cases import DATA, RagCase, load_rag_cases
+from rag_cases import DATA, HARD_CASES_PATH, RagCase, load_rag_cases
 from rag_chunkers import section_chunks
+from rag_excerpts import EXCERPTS_PATH, load_excerpts, save_excerpts
 
 from paperbookai.config import load_app_config
 from paperbookai.ingest import (
@@ -138,3 +139,22 @@ def test_rag_size_comparison():
         print(f"{size:>9} {r['chunks']:>6} {r['hits']:>3}/{r['total']:<3} {r['top1']:>6} "
               f"{r['mrr']:6.3f} {r['weakest']:11.3f} {r['strongest_out']:8.3f} "
               f"{r['weakest'] - r['strongest_out']:6.3f}  {r['misses'] or '-'}")
+
+
+def test_save_excerpts(retriever_and_notebook):
+    """Saves the top-5 chunks of every RAG and hard question for the prompt evaluation.
+
+    Only with PAPERBOOKAI_SAVE_EXCERPTS=1 (adds the questions not saved yet) or `refresh`
+    (redoes every question), and only at the app's own chunk size, so a comparison run
+    never overwrites the saved file.
+    """
+    retriever, notebook, size, _ = retriever_and_notebook
+    if os.environ.get("PAPERBOOKAI_SAVE_EXCERPTS") not in ("1", "refresh") or size != str(CHUNK_TOKENS):
+        pytest.skip("set PAPERBOOKAI_SAVE_EXCERPTS=1 and use the app's chunk size")
+    cases = CASES + load_rag_cases(HARD_CASES_PATH)
+    refresh = os.environ["PAPERBOOKAI_SAVE_EXCERPTS"] == "refresh"
+    saved = load_excerpts(EXCERPTS_PATH) if EXCERPTS_PATH.exists() and not refresh else {}
+    saved.update({c.id: retriever.retrieve(notebook, c.question, TOP_K)
+                  for c in cases if c.id not in saved})
+    save_excerpts(EXCERPTS_PATH, saved)
+    print(f"\n{len(saved)} questions have saved excerpts in {EXCERPTS_PATH}")

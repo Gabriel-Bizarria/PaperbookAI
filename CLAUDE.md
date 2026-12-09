@@ -38,17 +38,17 @@ Layout of `src/paperbookai/`:
 | `cli.py` | Entry point |
 | `config.py`, `datadir.py`, `logging_setup.py` | Settings, data folder, logging |
 | `core.py` | The core library's public interface: notebooks, sources, chat history, ingest, ask |
-| `models.py`, `errors.py` | Shared types and errors |
+| `models.py`, `errors.py` | Shared types, errors, model names, limits and the system prompts (`REWRITE_SYSTEM`, `ANSWER_SYSTEM`) |
 | `llm.py` | Fuel iX client |
 | `tokens.py`, `data/cl100k_base.tiktoken` | Token counting with a bundled tokenizer file |
 | `ingest.py` | PDF extraction and chunking |
-| `ask.py`, `retrieval.py` | Prompts, citation parsing, `Retriever` interface |
+| `ask.py`, `retrieval.py` | Prompt builders, citation parsing, `Retriever` interface |
 | `storage/` | `db.py` (SQLite), `vectors.py` (ChromaDB), `files.py` (PDF copies), `migrations/` |
 | `ui/` | `style.py` (colours, `Core`/`Prompts` protocols), `answer.py` (streaming and history), `commands.py` (slash commands), `screens.py` (picker, chat loop, prompts) |
 
 ### CLI
 
-questionary for the picker and dialogs, prompt_toolkit for the chat prompt, Rich for output; inline and styled like Claude Code. Colours are minimal: cyan markers, yellow warnings, red errors, everything else dim.
+`questionary` for the picker and dialogs, `prompt_toolkit` for the chat prompt, `Rich` for output; inline and styled like Claude Code. Colours are minimal: cyan markers, yellow warnings, red errors, everything else dim.
 
 - Arrow-key notebook picker: open, create, and a "Delete a notebook" entry that asks for confirmation.
 - Chat prompt with Tab completion and a dim hint while the line is empty; answers stream as live Markdown with their sources below.
@@ -108,7 +108,7 @@ Ctrl+C stops an answer without saving it: the CLI closes the `ask` generator and
 1. Rewrite the question into a standalone one with `claude-haiku-5-5`, using the last 3 turns. Skip this for the first question of a chat.
 2. Embed the standalone question and retrieve the top 5 chunks from the open notebook only.
 3. If the best similarity is below the cutoff, reply "not found in this notebook" **without calling Claude**. The cutoff is 0.25, set from the first RAG baseline run: unrelated questions scored up to 0.18 and every answerable one at least 0.37 with 350-token chunks; same-field questions outside the documents (0.30) pass and Claude refuses them.
-4. Otherwise send `claude-sonnet-5-5` the original question, the standalone one, the chunks and the last 3 turns. It must answer only from the chunks and cite file and page.
+4. Otherwise send `claude-sonnet-5-5` the original question, the standalone one, the chunks and the last 3 turns. It must answer only from the chunks and cite file and page. The prompt holds three worked examples (an answer, a two-fact answer and a refusal): in the prompt evaluation it was the only variant that corrected a false premise instead of refusing, and never scored below the plain prompt; the differences were small (10 to 12 cases, one run each).
 5. Answers cite with `[S<n>]` markers (n is the chunk's rank among the 5). An answer with no valid marker that is not "not found" is flagged `uncited`.
 6. Stream the answer and its sources, then save both to the chat. An answer interrupted by an error or Ctrl+C is **not** saved. A reply (answer or rewrite) with `stop_reason == "max_tokens"` is cut off: it is not shown or saved as complete.
 

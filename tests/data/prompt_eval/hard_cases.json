@@ -1,0 +1,87 @@
+[
+ {
+  "id": "dropout_de_vs_fr",
+  "kind": "answerable",
+  "question": "What dropout rate did the big Transformer use for English-to-German, and what changed for English-to-French?",
+  "pdf": "attention_is_all_you_need_article.pdf",
+  "pages": [
+   8,
+   9
+  ]
+ },
+ {
+  "id": "training_recipe",
+  "kind": "answerable",
+  "question": "Summarize how the Transformer was trained: hardware, optimizer, learning-rate schedule and regularization.",
+  "pdf": "attention_is_all_you_need_article.pdf",
+  "pages": [
+   7,
+   8
+  ]
+ },
+ {
+  "id": "false_premise_layers",
+  "kind": "answerable",
+  "question": "Why does the Transformer encoder use 12 identical layers?",
+  "pdf": "attention_is_all_you_need_article.pdf",
+  "pages": [
+   2
+  ]
+ },
+ {
+  "id": "partial_gpu_energy",
+  "kind": "answerable",
+  "question": "How many GPUs was the big Transformer trained on, and how much electricity did that use?",
+  "pdf": "attention_is_all_you_need_article.pdf",
+  "pages": [
+   7
+  ]
+ },
+ {
+  "id": "peft_methods",
+  "kind": "answerable",
+  "question": "Which parameter-efficient fine-tuning methods does the overview describe, and how does each one work?",
+  "pdf": "comprehensive_overview_of_llms.pdf",
+  "pages": [
+   21,
+   22
+  ]
+ },
+ {
+  "id": "hallucination_types",
+  "kind": "answerable",
+  "question": "What kinds of hallucination do LLMs show?",
+  "pdf": "comprehensive_overview_of_llms.pdf",
+  "pages": [
+   34
+  ]
+ },
+ {
+  "id": "prompt_vs_prefix",
+  "kind": "answerable",
+  "question": "What is the difference between prompt tuning and prefix tuning?",
+  "pdf": "comprehensive_overview_of_llms.pdf",
+  "pages": [
+   21
+  ]
+ },
+ {
+  "id": "false_premise_lora",
+  "kind": "answerable",
+  "question": "Why does LoRA fine-tune all of the model's weights?",
+  "pdf": "comprehensive_overview_of_llms.pdf",
+  "pages": [
+   21
+  ]
+ },
+ {
+  "id": "near_miss_spanish",
+  "kind": "out_of_scope",
+  "question": "What BLEU score did the Transformer reach on English-to-Spanish translation?"
+ },
+ {
+  "id": "near_miss_co2",
+  "kind": "out_of_scope",
+  "question": "How many tons of CO2 did training GPT-3 emit?"
+ }
+]
