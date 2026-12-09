@@ -1,3 +1,4 @@
+import os
 import socket
 import warnings
 
@@ -19,7 +20,10 @@ def reset_paperbookai_logger():
 
 
 @pytest.fixture(autouse=True)
-def no_network(monkeypatch):
+def no_network(request, monkeypatch):
+    if request.node.get_closest_marker("live"):
+        yield
+        return
     attempts = []
 
     def refuse(self, address, *args):
@@ -29,3 +33,12 @@ def no_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", refuse)
     yield
     assert not attempts, f"network connection attempted: {attempts}"
+
+
+def pytest_collection_modifyitems(config, items):
+    if os.environ.get("PAPERBOOKAI_LIVE") == "1":
+        return
+    skip = pytest.mark.skip(reason="live check; set PAPERBOOKAI_LIVE=1 (paid)")
+    for item in items:
+        if item.get_closest_marker("live"):
+            item.add_marker(skip)

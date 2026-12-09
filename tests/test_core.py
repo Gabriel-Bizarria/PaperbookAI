@@ -283,3 +283,18 @@ def test_failed_open_releases_lock_even_if_db_close_fails(config, monkeypatch):
         Paperbook.open(config)
     monkeypatch.undo()
     Paperbook.open(config).close()
+
+
+def test_open_builds_one_client_for_missing_parts(config):
+    from paperbookai.llm import FuelixLLM
+    from fakes import FakeEmbedder
+
+    book = Paperbook.open(config, embedder=FakeEmbedder())
+    client = book._chat
+    try:
+        assert isinstance(client, FuelixLLM)
+        assert book._owned_client is client
+        assert not client._anthropic.is_closed()
+    finally:
+        book.close()
+    assert client._anthropic.is_closed() and client._openai.is_closed()

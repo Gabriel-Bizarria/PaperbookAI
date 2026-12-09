@@ -226,6 +226,19 @@ class Database:
              _citations_to_json(msg.citations), msg.model, msg.created_at),
         )
 
+    def insert_exchange(self, question: Message, answer: Message) -> None:
+        """Save a question and its answer together, or neither."""
+        self._conn.execute("BEGIN")
+        
+        try:
+            self.insert_message(question)
+            self.insert_message(answer)
+            self._conn.execute("COMMIT")
+        except BaseException:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
+
     def list_messages(self, notebook_id: str) -> list[Message]:
         rows = self._conn.execute(
             "SELECT id, notebook_id, role, text, citations, model, created_at"

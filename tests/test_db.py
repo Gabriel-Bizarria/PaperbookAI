@@ -189,3 +189,41 @@ def test_swap_index_rolls_back_on_forced_failure(db, monkeypatch):
     monkeypatch.setattr(db, "_conn", real)
     assert db.get_notebook(nb.id) == nb
     assert db.get_source(s1.id) == s1 and db.get_source(s2.id) == s2
+
+
+def exchange(nb, created_at=None):
+    ts = created_at or now()
+    q = Message(id=uuid4().hex, notebook_id=nb.id, role="user", text="q",
+                citations=None, model=None, created_at=ts)
+    a = Message(id=uuid4().hex, notebook_id=nb.id, role="assistant", text="a",
+                citations=(), model="claude-sonnet-5-5", created_at=ts)
+    return q, a
+
+
+def test_insert_exchange_saves_both_in_order(db):
+    nb = notebook()
+    db.insert_notebook(nb)
+    q, a = exchange(nb)
+    db.insert_exchange(q, a)
+    assert db.list_messages(nb.id) == [q, a]
+
+
+def test_insert_exchange_is_all_or_nothing(db):
+    nb = notebook()
+    db.insert_notebook(nb)
+    q, a = exchange(nb)
+    a = Message(q.id, a.notebook_id, a.role, a.text, a.citations, a.model, a.created_at)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_exchange(q, a)
+    assert db.list_messages(nb.id) == []
+
+
+def test_exchanges_with_equal_timestamps_keep_order(db):
+    nb = notebook()
+    db.insert_notebook(nb)
+    ts = now()
+    q1, a1 = exchange(nb, ts)
+    q2, a2 = exchange(nb, ts)
+    db.insert_exchange(q1, a1)
+    db.insert_exchange(q2, a2)
+    assert db.list_messages(nb.id) == [q1, a1, q2, a2]

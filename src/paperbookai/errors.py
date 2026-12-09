@@ -55,3 +55,11 @@ class ReindexNeeded(PaperbookError):
 
 class ReindexBlocked(PaperbookError):
     """Raised when a notebook's PDF copies are missing or changed, so it cannot be reindexed."""
+
+
+class InvalidQuestion(PaperbookError):
+    """Raised when a question is empty or has no usable text."""
+
+
+class AnswerCutOff(PaperbookError):
+    """Raised when a model reply stopped before it finished, so it cannot be used."""

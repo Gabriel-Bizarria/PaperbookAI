@@ -3,16 +3,29 @@ import logging
 import os
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
+from paperbookai.ask import (
+    ChatClient,
+    Turn,
+    answer_request,
+    is_not_found,
+    parse_citations,
+    recent_turns,
+    rewrite_request,
+)
 from paperbookai.config import AppConfig
 from paperbookai.datadir import DataLayout
 from paperbookai.errors import (
     AlreadyRunning,
+    AnswerCutOff,
     DuplicateSource,
     InvalidNotebookName,
+    InvalidQuestion,
     InvalidPdf,
     NotebookNotFound,
     PaperbookError,
@@ -22,25 +35,54 @@ from paperbookai.errors import (
     StorageError,
 )
 from paperbookai.ingest import Embedder, Prepared, prepare, read_pdf
-from paperbookai.llm import FuelixLLM
+from paperbookai.llm import FuelixLLM, text_of
 from paperbookai.models import (
+    ANSWER_MAX_TOKENS,
+    ANSWER_MODEL,
     EMBEDDING_MODEL,
+    NOT_FOUND_CUTOFF,
+    NOT_FOUND_REPLY,
+    REWRITE_MAX_TOKENS,
+    REWRITE_MODEL,
+    TOP_K,
     AddResult,
+    AnswerDone,
+    AnswerEvent,
+    AnswerSources,
+    Citation,
     IngestStage,
     Message,
     Notebook,
     ReindexProgress,
     ReindexResult,
     Source,
+    TextDelta,
 )
+from paperbookai.retrieval import Retriever, SemanticRetriever
 from paperbookai.storage.db import Database
 from paperbookai.storage.files import PdfStore
-from paperbookai.storage.vectors import Chunk, VectorStore
+from paperbookai.storage.vectors import Chunk, ChunkHit, VectorStore
 from paperbookai.tokens import count_tokens
 
 log = logging.getLogger("paperbookai.core")
 
 """The Paperbook core: notebook lifecycle, document ingest, startup sweep and process lock."""
+
+_CLEAN_STOPS = frozenset({"end_turn", "stop_sequence"})
+
+
+@dataclass
+class _AskStats:
+    """What the one INFO line per ask reports; filled in as the ask runs."""
+
+    rewrote: bool = False
+    hits: int = 0
+    best: float | None = None
+    outcome: str = (
+        "pending"  # set to answered/not_found once saved, else on the way out
+    )
+    citations: int = 0
+
 
 class Paperbook:
     """Single entry point for the CLI. Use from one thread only."""
@@ -52,8 +94,11 @@ class Paperbook:
         files: PdfStore,
         lock_fd: int,
         embedder: Embedder,
+        chat: ChatClient,
     ) -> None:
         self._embedder = embedder
+        self._chat = chat
+        self._retriever: Retriever = SemanticRetriever(embedder, vectors)
         self._owned_client: FuelixLLM | None = None
         self._db = db
         self._vectors = vectors
@@ -63,7 +108,11 @@ class Paperbook:
 
     @classmethod
     def open(
-        cls, config: AppConfig, *, embedder: Embedder | None = None
+        cls,
+        config: AppConfig,
+        *,
+        embedder: Embedder | None = None,
+        chat: ChatClient | None = None,
     ) -> "Paperbook":
         layout = DataLayout(config.data_dir)
         layout.ensure()
@@ -88,8 +137,12 @@ class Paperbook:
             
             db = Database.open(layout.db_path)
 
-            if embedder is None:
-                embedder = client = FuelixLLM(config.fuelix)
+            if embedder is None or chat is None:
+                client = FuelixLLM(config.fuelix)  # one client serves each missing part
+                if embedder is None:
+                    embedder = client
+                if chat is None:
+                    chat = client
             
             book = cls(
                 db,
@@ -97,6 +150,7 @@ class Paperbook:
                 PdfStore(layout.files_dir),
                 fd,
                 embedder,
+                chat,
             )
 
             book._owned_client = client
@@ -403,6 +457,226 @@ class Paperbook:
     def list_messages(self, notebook_id: str) -> list[Message]:
         self.get_notebook(notebook_id)
         return self._db.list_messages(notebook_id)
+
+    def ask(self, notebook_id: str, question: str) -> Generator[AnswerEvent, None, None]:
+        """Answer from the notebook's documents: TextDelta pieces, then AnswerSources and
+        AnswerDone. The exchange is saved only once the answer is complete, just before
+        AnswerSources; an error, Ctrl+C or closing the generator earlier saves nothing.
+
+        This is a generator, so NotebookNotFound, InvalidQuestion and ReindexNeeded are
+        raised on the first `next()`, not by the call itself. A cut-off reply raises
+        AnswerCutOff after its text; a Fuel iX failure raises FuelixError.
+        """
+        started = time.monotonic()
+        asked_at = datetime.now(UTC).isoformat()
+        nb = self.get_notebook(notebook_id)
+
+        if not question.strip():
+            raise InvalidQuestion("The question is empty.")
+        
+        if nb.embedding_model != EMBEDDING_MODEL:
+            raise ReindexNeeded(
+                f"{nb.name} was indexed with {nb.embedding_model}; run /reindex first."
+            )
+        
+        log.debug("Question for notebook %s: %s", nb.id, question)
+        stats = _AskStats()
+
+        try:
+            yield from self._answer(nb, question, asked_at, stats)
+        except BaseException as exc:
+            if (
+                stats.outcome == "pending"
+            ):  # an exchange already saved keeps its outcome
+                if isinstance(
+                    exc, GeneratorExit
+                ):  # the consumer stopped early; not an error
+                    stats.outcome = "abandoned"
+                elif isinstance(exc, AnswerCutOff):
+                    stats.outcome = "cut_off"
+                else:
+                    stats.outcome = "failed"
+            raise
+        finally:
+            best = "none" if stats.best is None else f"{stats.best:.3f}"
+            log.info(
+                "Ask in notebook %s: outcome=%s, rewrite=%s, hits=%d, best=%s, "
+                "citations=%d, %.1fs",
+                nb.id,
+                stats.outcome,
+                stats.rewrote,
+                stats.hits,
+                best,
+                stats.citations,
+                time.monotonic() - started,
+            )
+
+    def _answer(
+        self, nb: Notebook, question: str, asked_at: str, stats: _AskStats
+    ) -> Iterator[AnswerEvent]:
+        sources = self._db.list_sources(nb.id)
+        if not sources:
+            yield from self._not_found(nb, question, asked_at, stats)
+            return
+
+        turns = recent_turns(self._db.list_messages(nb.id))
+        standalone = self._standalone(nb, question, turns, stats)
+        hits = self._retrieve_hits(nb, standalone, sources, stats)
+
+        if not hits or hits[0].similarity < NOT_FOUND_CUTOFF:
+            yield from self._not_found(nb, question, asked_at, stats)
+            return
+
+        system, messages = answer_request(question, standalone, hits, turns)
+        text, final = yield from self._stream_answer(system, messages)
+        answered_at = datetime.now(UTC).isoformat()
+        self._check_stop(final)
+
+        citations = parse_citations(text, hits)
+        uncited = not citations and not is_not_found(text)
+
+        if uncited:
+            log.warning(
+                "Answer in notebook %s cites none of its %d excerpts", nb.id, len(hits)
+            )
+        
+        answer = self._save_exchange(
+            nb,
+            question,
+            asked_at,
+            text,
+            citations,
+            final.model or ANSWER_MODEL,
+            answered_at,
+        )
+
+        stats.outcome = "answered"
+        stats.citations = len(citations)
+        yield AnswerSources(citations, uncited)
+        yield AnswerDone(answer)
+
+    def _retrieve_hits(
+        self,
+        nb: Notebook,
+        standalone: str,
+        sources: Sequence[Source],
+        stats: _AskStats,
+    ) -> list[ChunkHit]:
+        """The top hits for the question, minus any whose source row is gone."""
+        known = {src.id for src in sources}
+        retrieved = self._retriever.retrieve(nb, standalone, TOP_K)
+        hits = [h for h in retrieved if h.source_id in known]
+
+        if len(hits) < len(retrieved):
+            log.warning(
+                "Dropped %d hits without a source row in notebook %s",
+                len(retrieved) - len(hits),
+                nb.id,
+            )
+
+        stats.hits = len(hits)
+        stats.best = hits[0].similarity if hits else None
+        return hits
+
+    def _stream_answer(
+        self, system: str, messages: list[dict]
+    ) -> Generator[TextDelta, None, tuple[str, Any]]:
+        """Yield the answer's text as TextDelta pieces, then return the whole text and the
+        final message (`stop_reason`, `model`).
+
+        Leaving the `with` block on any path (the end, an error, Ctrl+C, or the consumer
+        closing the generator) releases the HTTP response.
+        """
+        parts: list[str] = []
+
+        with self._chat.messages.stream(
+            model=ANSWER_MODEL,
+            max_tokens=ANSWER_MAX_TOKENS,
+            system=system,
+            messages=messages,
+        ) as stream:
+            for piece in stream.text_stream:
+                parts.append(piece)
+                yield TextDelta(piece)
+            final = stream.get_final_message()
+        return "".join(parts), final
+
+    @staticmethod
+    def _check_stop(final: Any) -> None:
+        """Raise AnswerCutOff unless the answer stopped cleanly (see _CLEAN_STOPS)."""
+        if final.stop_reason == "max_tokens":
+            raise AnswerCutOff("The answer was cut off because it was too long.")
+        if final.stop_reason not in _CLEAN_STOPS:
+            raise AnswerCutOff(
+                f"The answer stopped early (stop reason: {final.stop_reason})."
+            )
+
+    def _standalone(
+        self, nb: Notebook, question: str, turns: Sequence[Turn], stats: _AskStats
+    ) -> str:
+        """The question rewritten to stand alone; the question itself when there are no turns."""
+        if not turns:
+            return question
+        
+        system, messages = rewrite_request(question, turns)
+        stats.rewrote = True
+
+        reply = self._chat.messages.create(
+            model=REWRITE_MODEL,
+            max_tokens=REWRITE_MAX_TOKENS,
+            system=system,
+            messages=messages,
+        )
+
+        standalone = text_of(reply).strip()
+        if reply.stop_reason == "max_tokens" or not standalone:
+            log.warning(
+                "Question rewrite in notebook %s unusable (stop reason %s, %d chars); "
+                "using the question as asked",
+                nb.id,
+                reply.stop_reason,
+                len(standalone),
+            )
+            return question
+        log.debug("Standalone question for notebook %s: %s", nb.id, standalone)
+        return standalone
+
+    def _not_found(
+        self, nb: Notebook, question: str, asked_at: str, stats: _AskStats
+    ) -> Iterator[AnswerEvent]:
+        yield TextDelta(NOT_FOUND_REPLY)
+
+        answer = self._save_exchange(
+            nb,
+            question,
+            asked_at,
+            NOT_FOUND_REPLY,
+            (),
+            None,
+            datetime.now(UTC).isoformat(),
+        )
+
+        stats.outcome = "not_found"
+        yield AnswerSources((), False)
+        yield AnswerDone(answer)
+
+    def _save_exchange(
+        self,
+        nb: Notebook,
+        question: str,
+        asked_at: str,
+        text: str,
+        citations: tuple[Citation, ...],
+        model: str | None,
+        answered_at: str,
+    ) -> Message:
+        user = Message(uuid4().hex, nb.id, "user", question, None, None, asked_at)
+        answer = Message(
+            uuid4().hex, nb.id, "assistant", text, citations, model, answered_at
+        )
+        
+        self._db.insert_exchange(user, answer)
+        return answer
 
     # Startup sweep
     def _sweep(self) -> None:
