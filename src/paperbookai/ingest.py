@@ -23,7 +23,7 @@ pymupdf.TOOLS.mupdf_display_warnings(False)
 log = logging.getLogger("paperbookai.ingest")
 
 EMPTY_PAGE_CHARS = 100
-CHUNK_TOKENS = 500
+CHUNK_TOKENS = 350
 CHUNK_OVERLAP = 50
 
 @dataclass(frozen=True)

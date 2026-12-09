@@ -94,7 +94,7 @@ Ctrl+C stops an answer without saving it: the CLI closes the `ask` generator and
 
 1. Refuse a PDF whose sha256 already exists in the notebook.
 2. Extract Markdown per page with `pymupdf4llm`. Keep all content: headers, footers, footnotes and the References section. A page with under about 100 characters counts as empty. If every page is empty, reject the PDF; if only some are, index the rest and warn which pages were skipped.
-3. Split into 500-token chunks with 50-token overlap, counted with `cl100k_base` through `paperbookai.tokens` (the bundled file), never `tiktoken.get_encoding`. Chunks may cross page boundaries, which is why citations carry `page_start`/`page_end`.
+3. Split into 350-token chunks with 50-token overlap (350 beat 500 in the first RAG baseline: right chunk ranked first for 23 of 27 questions instead of 20, and answerable and out-of-scope similarities separate more; heading-first splitting gave no further gain), counted with `cl100k_base` through `paperbookai.tokens` (the bundled file), never `tiktoken.get_encoding`. Chunks may cross page boundaries, which is why citations carry `page_start`/`page_end`.
 4. Embed with `text-embedding-3-large` (3072 dimensions). Steps 1 to 4 run in memory and write nothing.
 5. Write the PDF copy, then the chunks, then the `source` row last.
 6. **All-or-nothing**: on any failure (Ctrl+C included) remove the row, the chunks and the PDF copy.
@@ -107,7 +107,7 @@ Ctrl+C stops an answer without saving it: the CLI closes the `ask` generator and
 
 1. Rewrite the question into a standalone one with `claude-haiku-5-5`, using the last 3 turns. Skip this for the first question of a chat.
 2. Embed the standalone question and retrieve the top 5 chunks from the open notebook only.
-3. If the best similarity is below the cutoff, reply "not found in this notebook" **without calling Claude**. The cutoff is a placeholder, 0.20, until a baseline run sets it.
+3. If the best similarity is below the cutoff, reply "not found in this notebook" **without calling Claude**. The cutoff is 0.25, set from the first RAG baseline run: unrelated questions scored up to 0.18 and every answerable one at least 0.37 with 350-token chunks; same-field questions outside the documents (0.30) pass and Claude refuses them.
 4. Otherwise send `claude-sonnet-5-5` the original question, the standalone one, the chunks and the last 3 turns. It must answer only from the chunks and cite file and page.
 5. Answers cite with `[S<n>]` markers (n is the chunk's rank among the 5). An answer with no valid marker that is not "not found" is flagged `uncited`.
 6. Stream the answer and its sources, then save both to the chat. An answer interrupted by an error or Ctrl+C is **not** saved. A reply (answer or rewrite) with `stop_reason == "max_tokens"` is cut off: it is not shown or saved as complete.

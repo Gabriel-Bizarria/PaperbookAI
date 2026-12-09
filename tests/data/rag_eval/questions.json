@@ -1,0 +1,211 @@
+[
+  {
+    "id": "attention_heads",
+    "kind": "answerable",
+    "question": "How many parallel attention heads does the base Transformer use?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [5]
+  },
+  {
+    "id": "encoder_layers",
+    "kind": "answerable",
+    "question": "How many identical layers make up the Transformer encoder stack?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [2]
+  },
+  {
+    "id": "model_dimension",
+    "kind": "answerable",
+    "question": "What output dimension do the sub-layers and embedding layers produce in the Transformer?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [3]
+  },
+  {
+    "id": "ffn_inner_dim",
+    "kind": "answerable",
+    "question": "What is the inner-layer dimensionality of the Transformer's feed-forward network?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [5]
+  },
+  {
+    "id": "scale_dot_products",
+    "kind": "answerable",
+    "question": "Why does the Transformer scale the dot products by 1/sqrt(dk)?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [4]
+  },
+  {
+    "id": "decoder_masking",
+    "kind": "answerable",
+    "question": "How does the Transformer decoder prevent positions from attending to later positions?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [5]
+  },
+  {
+    "id": "positional_functions",
+    "kind": "answerable",
+    "question": "Which functions does the Transformer paper use to generate positional encodings?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [6]
+  },
+  {
+    "id": "learned_vs_sinusoid",
+    "kind": "answerable",
+    "question": "How did learned positional embeddings compare with the sinusoidal version in the Transformer paper?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [6, 9]
+  },
+  {
+    "id": "bpe_vocab",
+    "kind": "answerable",
+    "question": "What vocabulary size does the English-German setup use in the Transformer paper?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [7]
+  },
+  {
+    "id": "adam_params",
+    "kind": "answerable",
+    "question": "Which optimizer and parameters were used to train the Transformer?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [7]
+  },
+  {
+    "id": "warmup_steps",
+    "kind": "answerable",
+    "question": "How many warmup steps does the Transformer's learning-rate schedule use?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [7]
+  },
+  {
+    "id": "label_smoothing",
+    "kind": "answerable",
+    "question": "What label smoothing value was used when training the Transformer?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [8]
+  },
+  {
+    "id": "beam_search",
+    "kind": "answerable",
+    "question": "What beam size and length penalty were used when decoding with the Transformer?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [8]
+  },
+  {
+    "id": "training_time_big",
+    "kind": "answerable",
+    "question": "How long was the big Transformer model trained, and for how many steps?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [7, 8]
+  },
+  {
+    "id": "bleu_en_de",
+    "kind": "answerable",
+    "question": "What BLEU score did the big Transformer reach on English-to-German translation?",
+    "pdf": "attention_is_all_you_need_article.pdf",
+    "pages": [1, 8]
+  },
+  {
+    "id": "alibi_vs_rope",
+    "kind": "answerable",
+    "question": "How do ALiBi and RoPE differ as positional encodings in LLMs?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [4]
+  },
+  {
+    "id": "flash_attention",
+    "kind": "answerable",
+    "question": "How does flash attention speed up attention computation on GPUs?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [4]
+  },
+  {
+    "id": "optimizer_parallelism",
+    "kind": "answerable",
+    "question": "What does optimizer parallelism (ZeRO) partition across devices?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [4]
+  },
+  {
+    "id": "data_dedup",
+    "kind": "answerable",
+    "question": "Why is data deduplication part of preprocessing for LLM training?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [5]
+  },
+  {
+    "id": "causal_vs_prefix",
+    "kind": "answerable",
+    "question": "What is the difference between a causal decoder and a prefix decoder?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [5]
+  },
+  {
+    "id": "masked_lm",
+    "kind": "answerable",
+    "question": "What is masked language modeling as a pre-training objective?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [6]
+  },
+  {
+    "id": "scaling_laws",
+    "kind": "answerable",
+    "question": "What do the LLM scaling laws say about model size and the number of training tokens?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [6, 9, 13]
+  },
+  {
+    "id": "instructgpt_steps",
+    "kind": "answerable",
+    "question": "What are the three steps InstructGPT uses to align GPT-3 with human preferences?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [16]
+  },
+  {
+    "id": "context_extrapolation",
+    "kind": "answerable",
+    "question": "Why is ALiBi limited for extending an LLM's context window?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [17]
+  },
+  {
+    "id": "rag_small_models",
+    "kind": "answerable",
+    "question": "How can retrieval augmentation help smaller language models?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [18]
+  },
+  {
+    "id": "gpt3_memory",
+    "kind": "answerable",
+    "question": "How much memory and how many GPUs does GPT-3 175B need for inference?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [21]
+  },
+  {
+    "id": "pruning_vs_quantization",
+    "kind": "answerable",
+    "question": "How does pruning differ from quantization for compressing LLMs?",
+    "pdf": "comprehensive_overview_of_llms.pdf",
+    "pages": [22]
+  },
+  {
+    "id": "out_of_scope_pasta",
+    "kind": "out_of_scope",
+    "question": "How long should I boil spaghetti?"
+  },
+  {
+    "id": "out_of_scope_capital",
+    "kind": "out_of_scope",
+    "question": "What is the capital of Australia?"
+  },
+  {
+    "id": "out_of_scope_python",
+    "kind": "out_of_scope",
+    "question": "How do I write a list comprehension in Python?"
+  },
+  {
+    "id": "out_of_scope_cnn",
+    "kind": "out_of_scope",
+    "question": "How do convolutional networks classify images on ImageNet?"
+  }
+]

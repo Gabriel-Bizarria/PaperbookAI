@@ -1,4 +1,4 @@
-from paperbookai.ingest import chunk_pages
+from paperbookai.ingest import CHUNK_OVERLAP, CHUNK_TOKENS, chunk_pages
 from paperbookai.tokens import encode
 
 
@@ -27,24 +27,28 @@ def test_short_page_is_one_chunk():
 
 
 def test_exactly_one_window():
-    assert len(chunk_pages([(1, words(500))])) == 1
+    assert len(chunk_pages([(1, words(CHUNK_TOKENS))])) == 1
 
 
 def test_window_reaching_end_stops():
-    assert lengths(chunk_pages([(1, words(950))])) == [500, 500]
+    step = CHUNK_TOKENS - CHUNK_OVERLAP
+    assert lengths(chunk_pages([(1, words(step + CHUNK_TOKENS))])) == [CHUNK_TOKENS] * 2
 
 
 def test_short_tail_chunk():
-    assert lengths(chunk_pages([(1, words(1000))])) == [500, 500, 100]
+    step = CHUNK_TOKENS - CHUNK_OVERLAP
+    total = 2 * step + 100
+    assert lengths(chunk_pages([(1, words(total))])) == [CHUNK_TOKENS, CHUNK_TOKENS, 100]
 
 
 def test_overlap_is_50_tokens():
     c = chunk_pages([(1, words(1000))])
+    assert CHUNK_OVERLAP == 50
     assert encode(c[0].text)[-50:] == encode(c[1].text)[:50]
 
 
 def test_chunk_crossing_pages():
-    c = chunk_pages([(1, words(300)), (2, words(300))])
+    c = chunk_pages([(1, words(250)), (2, words(250))])
     assert len(c) == 2
     assert [(x.page_start, x.page_end) for x in c] == [(1, 2), (2, 2)]
 

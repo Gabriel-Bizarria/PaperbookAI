@@ -3,13 +3,16 @@ from enum import StrEnum
 
 """Plain data classes shared by the core library and the CLI."""
 
+# Model to process the text and return the embeddings.
 EMBEDDING_MODEL = "text-embedding-3-large"
+# This model is used to embed text into a vector space for similarity search.   
 REWRITE_MODEL = "claude-haiku-5-5"
+# This model is used to answer the user questions.
 ANSWER_MODEL = "claude-sonnet-5-5"
+# This value is related to how many chunks of text are retrieved from the vector store to answer a question. 
 TOP_K = 5
 HISTORY_TURNS = 3
-# Placeholder until a baseline run sets the real cutoff.
-NOT_FOUND_CUTOFF = 0.20
+NOT_FOUND_CUTOFF = 0.25
 NOT_FOUND_REPLY = "not found in this notebook"
 REWRITE_MAX_TOKENS = 300
 ANSWER_MAX_TOKENS = 2048
