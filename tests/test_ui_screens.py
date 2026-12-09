@@ -165,12 +165,20 @@ def test_chat_loop_header_history_and_hint():
     first = out.splitlines()[0]
     assert "[bold]Physics" in first and "─" in first
     assert "› what is spin?" in out and "Angular momentum." in out
+    assert "Add a PDF with /add <path>. /help lists commands." in out
 
 
 def test_chat_header_strips_control_characters():
     nb = make_notebook("Phys\x1b[2Jics")
     out, _ = _chat(nb, FakeCore([nb]), ["/back"])
     assert "\x1b" not in out and "Phys[2Jics" in out.splitlines()[0]
+
+
+def test_chat_loop_no_hint_with_sources():
+    nb = make_notebook("Physics")
+    core = FakeCore([nb], {nb.id: [make_source(nb.id, "a.pdf")]})
+    out, _ = _chat(nb, core, ["/back"])
+    assert "/add <path>" not in out
 
 
 @pytest.mark.parametrize("lines", [["/back", "/help"], [EOFError(), "/help"]])
@@ -293,7 +301,10 @@ def _complete(text):
     return [c.text for c in _ChatCompleter().get_completions(Document(text), CompleteEvent())]
 
 
-def test_completer_offers_command_names_only_at_the_start():
+def test_completer_offers_command_names_and_paths(tmp_path):
     assert _complete("/h") == ["/help"]
+    assert _complete("/re") == ["/remove", "/reindex"]
+    (tmp_path / "paper.pdf").write_text("x")
+    assert _complete(f"/add {tmp_path}/pa") == ["per.pdf"]
     assert _complete("what is /h") == []
-    assert _complete("/help x") == []
+    assert _complete("/docs x") == []

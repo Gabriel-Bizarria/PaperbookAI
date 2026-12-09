@@ -2,7 +2,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 import questionary
 from prompt_toolkit import PromptSession
-from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion, PathCompleter
 from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent, merge_key_bindings
@@ -24,6 +24,8 @@ QUIT: object = object()
 
 LineReader = Callable[[], str]
 """Returns a typed line; raises EOFError on Ctrl+D and KeyboardInterrupt on Ctrl+C."""
+
+HINT = "Add a PDF with /add <path>. /help lists commands."
 
 # "Minimal" colours for questionary: the terminal's own text colour, bold and dim.
 _STYLE = questionary.Style(
@@ -108,16 +110,20 @@ class QuestionaryPrompts:
 
 
 class _ChatCompleter(Completer):
-    """Command names after `/`."""
+    """Command names after `/`, file paths after `/add `."""
 
     def __init__(self) -> None:
         self._names = [usage.split()[0] for usage in COMMANDS]
+        self._paths = PathCompleter(expanduser=True)
 
     def get_completions(
         self, document: Document, complete_event: CompleteEvent
     ) -> Iterable[Completion]:
         text = document.text_before_cursor
-        if text.startswith("/") and " " not in text:
+        if text.startswith("/add "):
+            path = text[len("/add ") :].lstrip()
+            yield from self._paths.get_completions(Document(path, len(path)), complete_event)
+        elif text.startswith("/") and " " not in text:
             for name in self._names:
                 if name.startswith(text):
                     yield Completion(name, start_position=-len(text))
@@ -148,6 +154,9 @@ def chat_loop(ctx: ChatContext, read_line: LineReader) -> None:
 
     try:
         print_history(console, ctx.core.list_messages(ctx.notebook.id))
+        
+        if not ctx.core.list_sources(ctx.notebook.id):
+            _say(console, HINT, "muted")
     except PaperbookError as exc:
         _say(console, str(exc), "error")
     while True:

@@ -2,7 +2,9 @@
 
 A local CLI where you keep notebooks, attach PDFs to them, and ask questions answered only from those documents, with file and page citations.
 
-> In development: `paperbookai` can create and delete notebooks; adding PDFs and asking questions from the terminal come next.
+## Usage
+
+Run `uv run paperbookai` in a terminal. Pick or create a notebook, add PDFs with `/add <path>`, and ask questions; `/help` lists the commands. Install the command with `uv tool install .`.
 
 ## Setup
 

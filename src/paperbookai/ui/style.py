@@ -1,10 +1,20 @@
 import re
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from pathlib import Path
 from typing import Any, Protocol, cast
 from rich.console import Console
 from rich.syntax import ANSISyntaxTheme
 from rich.theme import Theme
-from paperbookai.models import AnswerEvent, Message, Notebook, Source
+from paperbookai.models import (
+    AddResult,
+    AnswerEvent,
+    IngestStage,
+    Message,
+    Notebook,
+    ReindexProgress,
+    ReindexResult,
+    Source,
+)
 
 """Colours, the console factory and the protocols the UI depends on."""
 
@@ -60,6 +70,21 @@ class Core(Protocol):
     def delete_notebook(self, notebook_id: str) -> None: ...
 
     def list_sources(self, notebook_id: str) -> list[Source]: ...
+
+    def remove_source(self, source_id: str) -> None: ...
+
+    def add_pdf(
+        self,
+        notebook_id: str,
+        path: Path,
+        progress: Callable[[IngestStage], None] | None = None,
+    ) -> AddResult: ...
+
+    def reindex(
+        self,
+        notebook_id: str,
+        progress: Callable[[ReindexProgress], None] | None = None,
+    ) -> ReindexResult: ...
 
     def list_messages(self, notebook_id: str) -> list[Message]: ...
 

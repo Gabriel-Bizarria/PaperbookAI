@@ -1,8 +1,20 @@
 """In-memory stand-ins for the core library and the prompts, used by the UI tests."""
 
+from collections.abc import Callable
+from pathlib import Path
 from uuid import uuid4
 
-from paperbookai.models import AnswerEvent, Citation, Message, Notebook, Source
+from paperbookai.models import (
+    AddResult,
+    AnswerEvent,
+    Citation,
+    IngestStage,
+    Message,
+    Notebook,
+    ReindexProgress,
+    ReindexResult,
+    Source,
+)
 
 
 def make_notebook(name: str, id: str | None = None) -> Notebook:
@@ -101,6 +113,10 @@ class FakeCore:
         self.sources = dict(sources or {})
         self.messages = dict(messages or {})
         self.ask_script: list = []
+        self.add_result: AddResult | None = None
+        self.reindex_result: ReindexResult | None = None
+        self.add_stages: list[IngestStage] = []
+        self.reindex_steps: list[ReindexProgress] = []
         self.last_answer: ScriptedAnswer | None = None
         self.raises: dict[str, Exception] = {}
         self.calls: list[tuple] = []
@@ -129,6 +145,42 @@ class FakeCore:
     def list_sources(self, notebook_id: str) -> list[Source]:
         self._record("list_sources", notebook_id)
         return list(self.sources.get(notebook_id, []))
+
+    def remove_source(self, source_id: str) -> None:
+        self._record("remove_source", source_id)
+        for nb_id, items in self.sources.items():
+            self.sources[nb_id] = [s for s in items if s.id != source_id]
+
+    def add_pdf(
+        self,
+        notebook_id: str,
+        path: Path,
+        progress: Callable[[IngestStage], None] | None = None,
+    ) -> AddResult:
+        self._record("add_pdf", notebook_id, path)
+        if progress is not None:
+            for stage in self.add_stages:
+                progress(stage)
+        if self.add_result is not None:
+            result = self.add_result
+        else:
+            source = make_source(notebook_id, Path(path).name)
+            result = AddResult(source=source, skipped_pages=())
+        self.sources.setdefault(notebook_id, []).append(result.source)
+        return result
+
+    def reindex(
+        self,
+        notebook_id: str,
+        progress: Callable[[ReindexProgress], None] | None = None,
+    ) -> ReindexResult:
+        self._record("reindex", notebook_id)
+        if progress is not None:
+            for step in self.reindex_steps:
+                progress(step)
+        if self.reindex_result is not None:
+            return self.reindex_result
+        return ReindexResult(sources=0, chunks=0, skipped_pages={})
 
     def list_messages(self, notebook_id: str) -> list[Message]:
         self._record("list_messages", notebook_id)
