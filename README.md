@@ -2,7 +2,7 @@
 
 A local CLI where you keep notebooks, attach PDFs to them, and ask questions answered only from those documents, with file and page citations.
 
-> In development: running `paperbookai` only checks the settings and prepares the data folder.
+> In development: `paperbookai` can create and delete notebooks; adding PDFs and asking questions from the terminal come next.
 
 ## Setup
 
