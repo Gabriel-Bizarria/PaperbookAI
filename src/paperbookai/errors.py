@@ -31,3 +31,27 @@ class DuplicateNotebookName(PaperbookError):
 
 class InvalidNotebookName(PaperbookError):
     """Raised when a notebook name is empty or otherwise not allowed."""
+
+
+class InvalidPdf(PaperbookError):
+    """Raised when a file is missing, unreadable, encrypted or not a usable PDF."""
+
+
+class NoTextInPdf(PaperbookError):
+    """Raised when a PDF has no extractable text on any page."""
+
+
+class IngestError(PaperbookError):
+    """Raised when the embedding step returns something ingest cannot use."""
+
+
+class DuplicateSource(PaperbookError):
+    """Raised when a notebook already holds a PDF with the same content."""
+
+
+class ReindexNeeded(PaperbookError):
+    """Raised when a notebook's vectors come from a different embedding model."""
+
+
+class ReindexBlocked(PaperbookError):
+    """Raised when a notebook's PDF copies are missing or changed, so it cannot be reindexed."""

@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from collections.abc import Mapping
 from importlib import resources
 from pathlib import Path
 from unicodedata import normalize
@@ -170,6 +171,49 @@ class Database:
         ).fetchone()
         return self._source(row) if row else None
 
+    def find_source_by_sha256(self, notebook_id: str, sha256: str) -> Source | None:
+        row = self._conn.execute(
+            f"SELECT {self._SOURCE_COLUMNS} FROM source WHERE notebook_id = ? AND sha256 = ?",
+            (notebook_id, sha256),
+        ).fetchone()
+        
+        return self._source(row) if row else None
+
+    def swap_index(
+        self,
+        notebook_id: str,
+        collection: str,
+        embedding_model: str,
+        sources: Mapping[str, tuple[int, tuple[int, ...]]],
+    ) -> None:
+        """Point a notebook at a new collection and model, and update its sources, atomically."""
+        self._conn.execute("BEGIN")
+
+        try:
+            cur = self._conn.execute(
+                "UPDATE notebook SET collection = ?, embedding_model = ? WHERE id = ?",
+                (collection, embedding_model, notebook_id),
+            )
+
+            if cur.rowcount != 1:
+                raise StorageError(f"Unknown notebook {notebook_id} in index swap.")
+            
+            for source_id, (pages, skipped) in sources.items():
+                cur = self._conn.execute(
+                    "UPDATE source SET pages = ?, skipped_pages = ?"
+                    " WHERE id = ? AND notebook_id = ?",
+                    (pages, json.dumps(list(skipped)), source_id, notebook_id),
+                )
+                if cur.rowcount != 1:
+                    raise StorageError(f"Unknown source {source_id} in index swap.")
+                
+            self._conn.execute("COMMIT")
+
+        except BaseException:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
+
     def delete_source(self, id: str) -> bool:
         return self._conn.execute("DELETE FROM source WHERE id = ?", (id,)).rowcount > 0
 
@@ -188,6 +232,7 @@ class Database:
             " FROM message WHERE notebook_id = ? ORDER BY created_at, rowid",
             (notebook_id,),
         ).fetchall()
+
         return [
             Message(r[0], r[1], r[2], r[3], _citations_from_json(r[4]), r[5], r[6])
             for r in rows

@@ -8,6 +8,8 @@ from paperbookai.errors import TokenizerError
 from paperbookai.tokens import (
     CL100K_SHA256,
     count_tokens,
+    decode,
+    encode,
     encoding,
     load_encoding,
 )
@@ -45,3 +47,12 @@ def test_damaged_file_raises_tokenizer_error():
 def test_bundled_file_is_package_data():
     data = (importlib.resources.files("paperbookai") / "data" / "cl100k_base.tiktoken").read_bytes()
     assert hashlib.sha256(data).hexdigest() == CL100K_SHA256
+
+
+def test_encode_decode_round_trip():
+    assert decode(encode("Attention is all you need.")) == "Attention is all you need."
+
+
+def test_encode_treats_special_tokens_as_text():
+    ids = encode("<|endoftext|>")
+    assert len(ids) == count_tokens("<|endoftext|>") > 1

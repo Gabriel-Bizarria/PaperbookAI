@@ -125,3 +125,67 @@ def test_failing_migration_raises_storage_error(tmp_path, monkeypatch):
     conn = sqlite3.connect(p)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
     conn.close()
+
+
+def test_find_source_by_sha256(db):
+    a, b = notebook("A"), notebook("B")
+    db.insert_notebook(a)
+    db.insert_notebook(b)
+    src = source(a, sha="abc")
+    db.insert_source(src)
+    assert db.find_source_by_sha256(a.id, "abc") == src
+    assert db.find_source_by_sha256(b.id, "abc") is None
+    assert db.find_source_by_sha256(a.id, "zzz") is None
+
+
+def _two_sources(db):
+    nb = notebook()
+    db.insert_notebook(nb)
+    s1, s2 = source(nb, sha="1"), source(nb, sha="2", skipped=(2,))
+    db.insert_source(s1)
+    db.insert_source(s2)
+    return nb, s1, s2
+
+
+def test_swap_index_updates_notebook_and_sources(db):
+    nb, s1, s2 = _two_sources(db)
+    db.swap_index(nb.id, "nb-new", "text-embedding-3-small",
+                  {s1.id: (9, (1, 4)), s2.id: (5, ())})
+    got = db.get_notebook(nb.id)
+    assert got.collection == "nb-new" and got.embedding_model == "text-embedding-3-small"
+    assert (db.get_source(s1.id).pages, db.get_source(s1.id).skipped_pages) == (9, (1, 4))
+    assert (db.get_source(s2.id).pages, db.get_source(s2.id).skipped_pages) == (5, ())
+
+
+def test_swap_index_rolls_back_on_unknown_source(db):
+    nb, s1, s2 = _two_sources(db)
+    with pytest.raises(StorageError):
+        db.swap_index(nb.id, "nb-new", "m", {s1.id: (9, ()), "f" * 32: (1, ())})
+    assert db.get_notebook(nb.id) == nb
+    assert db.get_source(s1.id) == s1 and db.get_source(s2.id) == s2
+
+
+def test_swap_index_rolls_back_on_forced_failure(db, monkeypatch):
+    nb, s1, s2 = _two_sources(db)
+    real = db._conn
+
+    class Failing:
+        def __init__(self):
+            self.updates = 0
+
+        def execute(self, sql, *args):
+            if sql.lstrip().startswith("UPDATE source"):
+                self.updates += 1
+                if self.updates == 2:
+                    raise sqlite3.OperationalError("boom")
+            return real.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    monkeypatch.setattr(db, "_conn", Failing())
+    with pytest.raises(sqlite3.OperationalError):
+        db.swap_index(nb.id, "nb-new", "m", {s1.id: (9, ()), s2.id: (8, ())})
+    monkeypatch.setattr(db, "_conn", real)
+    assert db.get_notebook(nb.id) == nb
+    assert db.get_source(s1.id) == s1 and db.get_source(s2.id) == s2

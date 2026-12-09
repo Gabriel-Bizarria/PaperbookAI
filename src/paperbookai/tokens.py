@@ -4,6 +4,7 @@ import base64
 import functools
 import hashlib
 import importlib.resources
+from collections.abc import Sequence
 import tiktoken
 from paperbookai.errors import TokenizerError
 
@@ -61,3 +62,13 @@ def encoding() -> tiktoken.Encoding:
 def count_tokens(text: str) -> int:
     """Count tokens, treating special-token strings as plain text."""
     return len(encoding().encode(text, disallowed_special=()))
+
+
+def encode(text: str) -> list[int]:
+    """Encode text to token ids, treating special-token strings as plain text."""
+    return encoding().encode(text, disallowed_special=())
+
+
+def decode(tokens: Sequence[int]) -> str:
+    """Decode token ids back to text."""
+    return encoding().decode(list(tokens))

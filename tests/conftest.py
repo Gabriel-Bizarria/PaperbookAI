@@ -1,6 +1,13 @@
 import socket
+import warnings
 
 import pytest
+
+with warnings.catch_warnings():
+    # PyMuPDF's SWIG module warns on import; under `-W error` that segfaults.
+    warnings.simplefilter("ignore")
+    import pymupdf  # noqa: F401
+    import pymupdf4llm  # noqa: F401
 
 from paperbookai.logging_setup import close_logging
 

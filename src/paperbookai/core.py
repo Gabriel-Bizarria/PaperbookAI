@@ -2,27 +2,45 @@ import fcntl
 import logging
 import os
 import secrets
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 from paperbookai.config import AppConfig
 from paperbookai.datadir import DataLayout
 from paperbookai.errors import (
     AlreadyRunning,
+    DuplicateSource,
     InvalidNotebookName,
+    InvalidPdf,
     NotebookNotFound,
     PaperbookError,
+    ReindexBlocked,
+    ReindexNeeded,
     SourceNotFound,
     StorageError,
 )
-from paperbookai.models import EMBEDDING_MODEL, Message, Notebook, Source
+from paperbookai.ingest import Embedder, Prepared, prepare, read_pdf
+from paperbookai.llm import FuelixLLM
+from paperbookai.models import (
+    EMBEDDING_MODEL,
+    AddResult,
+    IngestStage,
+    Message,
+    Notebook,
+    ReindexProgress,
+    ReindexResult,
+    Source,
+)
 from paperbookai.storage.db import Database
 from paperbookai.storage.files import PdfStore
-from paperbookai.storage.vectors import VectorStore
+from paperbookai.storage.vectors import Chunk, VectorStore
+from paperbookai.tokens import count_tokens
 
 log = logging.getLogger("paperbookai.core")
 
-"""The Paperbook core: notebook lifecycle, startup sweep and process lock."""
+"""The Paperbook core: notebook lifecycle, document ingest, startup sweep and process lock."""
 
 class Paperbook:
     """Single entry point for the CLI. Use from one thread only."""
@@ -33,7 +51,10 @@ class Paperbook:
         vectors: VectorStore,
         files: PdfStore,
         lock_fd: int,
+        embedder: Embedder,
     ) -> None:
+        self._embedder = embedder
+        self._owned_client: FuelixLLM | None = None
         self._db = db
         self._vectors = vectors
         self._files = files
@@ -41,7 +62,9 @@ class Paperbook:
         self.startup_warnings: tuple[str, ...] = ()
 
     @classmethod
-    def open(cls, config: AppConfig) -> "Paperbook":
+    def open(
+        cls, config: AppConfig, *, embedder: Embedder | None = None
+    ) -> "Paperbook":
         layout = DataLayout(config.data_dir)
         layout.ensure()
 
@@ -53,6 +76,7 @@ class Paperbook:
             ) from exc
         
         db: Database | None = None
+        client: FuelixLLM | None = None
 
         try:
             try:
@@ -64,12 +88,18 @@ class Paperbook:
             
             db = Database.open(layout.db_path)
 
+            if embedder is None:
+                embedder = client = FuelixLLM(config.fuelix)
+            
             book = cls(
                 db,
                 VectorStore(layout.chroma_dir),
                 PdfStore(layout.files_dir),
                 fd,
+                embedder,
             )
+
+            book._owned_client = client
 
             try:
                 book._sweep()
@@ -83,19 +113,27 @@ class Paperbook:
         
         except BaseException:
             try:
-                if db is not None:
-                    db.close()
+                if client is not None:
+                    client.close()
             finally:
-                os.close(fd)  # closing the descriptor releases the lock
+                try:
+                    if db is not None:
+                        db.close()
+                finally:
+                    os.close(fd)  # closing the descriptor releases the lock
             raise
 
     def close(self) -> None:
         try:
-            self._db.close()
+            if self._owned_client is not None:
+                self._owned_client.close()
         finally:
-            if self._lock_fd is not None:
-                os.close(self._lock_fd)  # closing the descriptor releases the lock
-                self._lock_fd = None
+            try:
+                self._db.close()
+            finally:
+                if self._lock_fd is not None:
+                    os.close(self._lock_fd)  # closing the descriptor releases the lock
+                    self._lock_fd = None
 
     def __enter__(self) -> "Paperbook":
         return self
@@ -179,6 +217,188 @@ class Paperbook:
             src.id,
         )
 
+    def add_pdf(
+        self,
+        notebook_id: str,
+        path: Path,
+        progress: Callable[[IngestStage], None] | None = None,
+    ) -> AddResult:
+        started = time.monotonic()
+        nb = self.get_notebook(notebook_id)
+
+        if nb.embedding_model != EMBEDDING_MODEL:
+            raise ReindexNeeded(
+                f"{nb.name} was indexed with {nb.embedding_model}; run /reindex first."
+            )
+        
+        if progress:
+            progress(IngestStage.READING)
+
+        pdf = read_pdf(path)
+        existing = self._db.find_source_by_sha256(nb.id, pdf.sha256)
+
+        if existing is not None:
+            raise DuplicateSource(
+                f"{pdf.filename} is already in this notebook (as {existing.filename})."
+            )
+        
+        prepared = prepare(
+            pdf.data, pdf.filename, self._embedder, nb.embedding_model, progress
+        )
+
+        if progress:
+            progress(IngestStage.SAVING)
+
+        source_id = uuid4().hex
+        chunks = _build_chunks(source_id, pdf.filename, prepared)
+
+        source = Source(
+            id=source_id,
+            notebook_id=nb.id,
+            kind="pdf",
+            filename=pdf.filename,
+            sha256=pdf.sha256,
+            pages=prepared.page_count,
+            skipped_pages=tuple(prepared.skipped_pages),
+            created_at=datetime.now(UTC).isoformat(),
+        )
+
+        tokens = sum(count_tokens(c.text) for c in chunks)
+
+        try:
+            self._files.save(nb.id, source_id, pdf.data)
+            self._vectors.add(nb.collection, chunks)
+            self._db.insert_source(source)
+        except BaseException:  # includes Ctrl+C: undo the writes, then re-raise
+            # The row goes first (a no-op if the insert never happened), then chunks, then PDF.
+            _try_remove(
+                "Rollback", f"row {source_id}", self._db.delete_source, source_id
+            )
+            _try_remove(
+                "Rollback",
+                f"chunks of {source_id} in notebook {nb.id}",
+                self._vectors.delete_source,
+                nb.collection,
+                source_id,
+            )
+            _try_remove(
+                "Rollback",
+                f"PDF {source_id} in notebook {nb.id}",
+                self._files.delete_pdf,
+                nb.id,
+                source_id,
+            )
+            raise
+        log.info(
+            "Added %s (%s) to notebook %s: %d pages, skipped %s, %d chunks, %d tokens, %.1fs",
+            source_id,
+            pdf.filename,
+            nb.id,
+            prepared.page_count,
+            list(prepared.skipped_pages),
+            len(chunks),
+            tokens,
+            time.monotonic() - started,
+        )
+        return AddResult(source=source, skipped_pages=source.skipped_pages)
+
+    def reindex(
+        self,
+        notebook_id: str,
+        progress: Callable[[ReindexProgress], None] | None = None,
+    ) -> ReindexResult:
+        """Rebuild a notebook's chunks from its stored PDFs into a new collection."""
+        started = time.monotonic()
+        nb = self.get_notebook(notebook_id)
+        sources = self._db.list_sources(nb.id)
+
+        blocked: list[str] = []
+
+        for src in sources:  # check everything before doing any work
+            try:
+                pdf = read_pdf(self._files.path(nb.id, src.id))
+            except InvalidPdf:
+                blocked.append(src.filename)
+                continue
+            if pdf.sha256 != src.sha256:
+                blocked.append(src.filename)
+
+        if blocked:
+            many = len(blocked) > 1
+            raise ReindexBlocked(
+                f"Cannot reindex: the stored copy is missing or changed for "
+                f"{', '.join(blocked)}; /remove {'them' if many else 'it'} first."
+            )
+        
+        new_collection = _new_collection_name(nb.id)
+        pages: dict[str, tuple[int, tuple[int, ...]]] = {}
+        total_chunks = 0
+
+        try:
+            for done, src in enumerate(sources):
+                if progress:
+                    progress(ReindexProgress(done, len(sources), src.filename))
+
+                pdf = read_pdf(self._files.path(nb.id, src.id))
+
+                prepared = prepare(
+                    pdf.data, src.filename, self._embedder, EMBEDDING_MODEL
+                )
+
+                chunks = _build_chunks(src.id, src.filename, prepared)
+                self._vectors.add(new_collection, chunks)
+                total_chunks += len(chunks)
+                pages[src.id] = (prepared.page_count, tuple(prepared.skipped_pages))
+
+            self._db.swap_index(nb.id, new_collection, EMBEDDING_MODEL, pages)
+        except BaseException:  # includes Ctrl+C
+            # Ctrl+C can land just after the swap committed, so ask SQLite which index won.
+            try:
+                current = self._db.get_notebook(nb.id)
+                current_collection = current.collection if current is not None else None
+            except Exception:
+                current_collection = None
+            if current_collection == new_collection:  # swap committed: drop the old one
+                _try_remove(
+                    "Cleanup",
+                    f"old collection {nb.collection}",
+                    self._vectors.delete_collection,
+                    nb.collection,
+                )
+            elif current_collection == nb.collection:  # old index stays as it was
+                _try_remove(
+                    "Rollback",
+                    f"new collection {new_collection}",
+                    self._vectors.delete_collection,
+                    new_collection,
+                )
+            else:  # unknown: leave both to the startup sweep
+                log.warning(
+                    "Reindex interrupted with unknown index state for notebook %s",
+                    nb.id,
+                )
+            raise
+        _try_remove(
+            "Cleanup",
+            f"old collection {nb.collection}",
+            self._vectors.delete_collection,
+            nb.collection,
+        )
+        log.info(
+            "Reindexed notebook %s: %d sources, %d chunks, %.1fs",
+            nb.id,
+            len(sources),
+            total_chunks,
+            time.monotonic() - started,
+        )
+        return ReindexResult(
+            sources=len(sources),
+            chunks=total_chunks,
+            skipped_pages={
+                sid: skipped for sid, (_, skipped) in pages.items() if skipped
+            },
+        )
+
     # Chat
     def list_messages(self, notebook_id: str) -> list[Message]:
         self.get_notebook(notebook_id)
@@ -251,6 +471,24 @@ class Paperbook:
                 "Sweep", f"temporary file {temp}", temp.unlink, True
             )  # missing_ok=True
         self.startup_warnings = tuple(warnings)
+
+
+def _build_chunks(source_id: str, filename: str, prepared: Prepared) -> list[Chunk]:
+    """Chunk ids are `<source_id>:<n>`; metadata is source, file name and page range."""
+    return [
+        Chunk(
+            f"{source_id}:{n}",
+            c.text,
+            vec,
+            source_id,
+            filename,
+            c.page_start,
+            c.page_end,
+        )
+        for n, (c, vec) in enumerate(
+            zip(prepared.chunks, prepared.vectors, strict=True)
+        )
+    ]
 
 
 def _new_collection_name(notebook_id: str) -> str:
