@@ -105,3 +105,9 @@ Only `FUELIX_API_KEY` is required. Real environment variables take priority over
 ## Licence
 
 No licence has been chosen yet. PaperbookAI depends on PyMuPDF, which is AGPL-licensed; settle that before sharing or distributing the tool.
+
+## Demo
+
+Small demo showing the core feature of the app
+
+https://github.com/user-attachments/assets/852eede3-e8d4-432e-b52f-01da6bf0fd91
