@@ -1,3 +1,11 @@
+"""FuelIX through the official SDKs: Anthropic-style messages, OpenAI-style embeddings.
+
+The SDKs do the HTTP, SSE parsing and timeouts, and retry one-shot calls (MAX_RETRIES).
+This module adds what PaperbookAI needs on top: Bearer auth against FuelIX, its own retry
+loop for streams (only before the first text), embedding batches, one INFO line per call,
+and FuelixError as the only error type callers see.
+"""
+
 import logging
 import os
 import time
@@ -43,13 +51,6 @@ MESSAGES = "/v1/messages"
 EMBEDDINGS = "/v1/embeddings"
 INVALID_REPLY = "FuelIX sent an invalid reply."
 
-"""FuelIX through the official SDKs: Anthropic-style messages, OpenAI-style embeddings.
-
-The SDKs do the HTTP, SSE parsing and timeouts, and retry one-shot calls (MAX_RETRIES).
-This module adds what PaperbookAI needs on top: Bearer auth against FuelIX, its own retry
-loop for streams (only before the first text), embedding batches, one INFO line per call,
-and FuelixError as the only error type callers see.
-"""
 
 class FuelixError(PaperbookError):
     """A failed FuelIX call, after any retries. Never carries the API key.

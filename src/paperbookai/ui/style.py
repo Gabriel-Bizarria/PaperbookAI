@@ -1,3 +1,5 @@
+"""Colours, the console factory and the protocols the UI depends on."""
+
 import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -15,8 +17,6 @@ from paperbookai.models import (
     ReindexResult,
     Source,
 )
-
-"""Colours, the console factory and the protocols the UI depends on."""
 
 THEME = Theme(
     {

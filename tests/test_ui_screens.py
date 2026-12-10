@@ -215,6 +215,27 @@ def test_chat_loop_ctrl_c_in_a_command_keeps_going(monkeypatch):
     assert "Show this list" in out
 
 
+def test_chat_loop_survives_an_unexpected_error_in_a_command(monkeypatch, caplog):
+    import paperbookai.ui.screens as screens
+
+    real = screens.handle_line
+    calls = []
+
+    def handle(ctx, line):
+        calls.append(line)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real(ctx, line)
+
+    monkeypatch.setattr(screens, "handle_line", handle)
+    nb = make_notebook("Physics")
+    with caplog.at_level("ERROR", logger="paperbookai.ui.screens"):
+        out, left = _chat(nb, FakeCore([nb]), ["/docs", "/help", "/back"])
+    assert calls == ["/docs", "/help", "/back"] and left == []
+    assert "Something went wrong (OSError)" in out and "Show this list" in out
+    assert any("disk full" in r.getMessage() for r in caplog.records)
+
+
 # QuestionaryPrompts, driven through prompt_toolkit's pipe input.
 
 

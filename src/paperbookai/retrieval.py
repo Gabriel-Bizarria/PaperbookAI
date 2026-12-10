@@ -1,10 +1,11 @@
+"""Retrieval behind one interface, so a BM25 or hybrid retriever can be added later."""
+
 from typing import Protocol
 from paperbookai.errors import IngestError
 from paperbookai.ingest import Embedder
 from paperbookai.models import Notebook
 from paperbookai.storage.vectors import ChunkHit, VectorStore
 
-"""Retrieval behind one interface, so a BM25 or hybrid retriever can be added later."""
 
 class Retriever(Protocol):
     def retrieve(self, notebook: Notebook, query: str, k: int) -> list[ChunkHit]:

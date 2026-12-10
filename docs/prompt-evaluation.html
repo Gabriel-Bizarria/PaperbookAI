@@ -22,10 +22,11 @@ details.case{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding
 </style></head><body><main>
 <h1>Answer-prompt evaluation</h1>
 <p class="muted">PaperbookAI · runs of 9 December 2026 · prompt adopted: <code>examples</code></p>
+<div class="callout warn"><strong>Scope of this page.</strong> It evaluates the excerpt-based prompt, <code>ANSWER_SYSTEM</code>: the model is handed numbered excerpts and answers from them. The app has since moved to an agentic flow where Claude finds its own excerpts with a <code>search_notebook</code> tool (up to 4 searches) under a separate prompt, <code>AGENT_SYSTEM</code>. <code>ANSWER_SYSTEM</code> is kept for this evaluation. The end-to-end check of the live flow is <code>tests/test_agent_eval.py</code>; on the 10 hard cases it scored grounded 4.88, correct 4.88, focused 4.25 and refusal 5.00 (one run, graded by <code>claude-opus-5-5</code>), within noise of the results below.</div>
 <nav><strong>Contents</strong><ol><li><a href='#summary'>Summary and decision</a></li><li><a href='#setup'>Setup</a></li><li><a href='#prompts'>The four prompts</a></li><li><a href='#grader'>The model grader</a></li><li><a href='#cases12'>Run 1: 12 cases</a></li><li><a href='#hard'>Run 2: 10 hard cases</a></li><li><a href='#baseline'>Baseline on all 31 cases</a></li><li><a href='#limits'>Limits and how to read this</a></li><li><a href='#repro'>Reproducing the runs</a></li></ol></nav>
 
 <h2 id="summary">Summary and decision</h2>
-<div class="callout"><strong>Decision:</strong> the app's <code>ANSWER_SYSTEM</code> now contains the three worked examples (the <code>examples</code> prompt).
+<div class="callout"><strong>Decision:</strong> <code>ANSWER_SYSTEM</code> (the excerpt prompt) now contains the three worked examples (the <code>examples</code> prompt).
 It was the only candidate that never scored below the plain prompt on either question set, and the only one that corrected the false premise
 "Why does the Transformer encoder use 12 identical layers?" instead of replying "not found in this notebook".</div>
 <ul>
@@ -50,8 +51,8 @@ It was the only candidate that never scored below the plain prompt on either que
 </tbody></table>
 
 <h2 id="prompts">The four prompts</h2>
-<p>Full text of each system prompt as it was evaluated. <code>current</code> is the plain prompt the app used before the change.</p>
-<details class='case'><summary><code>current</code> — excerpts: plain</summary><p>The plain prompt as the app had it before this evaluation: five rules, excerpts as <code>[S1] file, pages</code> followed by the text.</p><pre>You answer questions about a notebook of documents. You get numbered excerpts, each starting with a marker such as [S1], then the file name and pages.
+<p>Full text of each system prompt as it was evaluated. <code>current</code> is the plain <code>ANSWER_SYSTEM</code> as it was before the change.</p>
+<details class='case'><summary><code>current</code> — excerpts: plain</summary><p>The plain <code>ANSWER_SYSTEM</code> as it was before this evaluation: five rules, excerpts as <code>[S1] file, pages</code> followed by the text.</p><pre>You answer questions about a notebook of documents. You get numbered excerpts, each starting with a marker such as [S1], then the file name and pages.
 
 Rules:
 - Answer only from the excerpts. Do not use outside knowledge.
@@ -65,7 +66,7 @@ How to answer:
 1. Read the passages and decide whether they contain the answer.
 2. If they do, answer in the language of the question, using only what the passages say. After each claim, add the marker of the passage that supports it: [S1] for &lt;chunk-S1&gt;. When several passages support a claim, put the markers side by side: [S1][S3]. Never use a marker that has no matching tag.
 3. If they do not contain the answer, reply exactly &quot;not found in this notebook&quot; and nothing else. Keep that phrase in English.
-Never fill a gap with knowledge from outside the passages.</pre></details><details class='case'><summary><code>examples</code> — excerpts: plain</summary><p>The plain prompt plus three worked examples (an answer, a two-fact answer and a refusal) built on a made-up device, not on the test PDFs. <strong>Adopted as the app's <code>ANSWER_SYSTEM</code>.</strong></p><pre>You answer questions about a notebook of documents. You get numbered excerpts, each starting with a marker such as [S1], then the file name and pages.
+Never fill a gap with knowledge from outside the passages.</pre></details><details class='case'><summary><code>examples</code> — excerpts: plain</summary><p>The plain prompt plus three worked examples (an answer, a two-fact answer and a refusal) built on a made-up device, not on the test PDFs. <strong>Adopted as <code>ANSWER_SYSTEM</code>.</strong></p><pre>You answer questions about a notebook of documents. You get numbered excerpts, each starting with a marker such as [S1], then the file name and pages.
 
 Rules:
 - Answer only from the excerpts. Do not use outside knowledge.
@@ -647,7 +648,7 @@ PAPERBOOKAI_LIVE=1 PAPERBOOKAI_SAVE_EXCERPTS=1 uv run pytest tests/test_rag_eval
 # calibrate the grader (7 Opus calls)
 PAPERBOOKAI_LIVE=1 uv run pytest tests/test_answer_grader_live.py -s
 
-# compare prompts; names come from tests/data/prompt_eval/answer_prompts.json ("current" is the app's prompt)
+# compare prompts; names come from tests/data/prompt_eval/answer_prompts.json ("current" is the original ANSWER_SYSTEM)
 PAPERBOOKAI_LIVE=1 PAPERBOOKAI_CASE_SET=hard PAPERBOOKAI_PROMPTS=current,tagged,tagged_examples \
   PAPERBOOKAI_PROMPT_OUT=./results uv run pytest tests/test_prompt_eval.py -s</pre>
 <p>Case sets: <code>subset</code> (default, the 12 in <code>cases.json</code>), <code>all</code> (31 RAG questions), <code>hard</code> (<code>hard_cases.json</code>). Other switches: <code>PAPERBOOKAI_GRADE=0</code>, <code>PAPERBOOKAI_SHOW_ANSWERS=1</code>, <code>PAPERBOOKAI_REUSE_ANSWERS=1</code>.</p>

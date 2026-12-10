@@ -1,3 +1,5 @@
+"""The slash commands of the chat prompt and the dispatcher for a typed line."""
+
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -10,8 +12,6 @@ from paperbookai.errors import PaperbookError
 from paperbookai.models import IngestStage, Notebook, ReindexProgress, Source
 from paperbookai.ui.answer import stream_answer
 from paperbookai.ui.style import Core, Prompts, strip_controls
-
-"""The slash commands of the chat prompt and the dispatcher for a typed line."""
 
 class CommandError(Exception):
     """A user mistake in a command; the message is shown in red."""

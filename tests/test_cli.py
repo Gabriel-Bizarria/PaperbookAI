@@ -76,3 +76,14 @@ def test_unwritable_log_exits_1_without_traceback(tmp_path, capsys):
     assert code == 1
     assert str(log_file) in err and "Traceback" not in err
     assert len(err.strip().splitlines()) == 1
+
+
+def test_unexpected_error_exits_1_with_a_plain_message(tmp_path, capsys):
+    env = {"FUELIX_API_KEY": "k", "PAPERBOOKAI_DATA_DIR": str(tmp_path / "pb")}
+
+    def boom(core, console):
+        raise OSError("disk full")
+
+    assert run(env=env, cwd_dotenv=None, interactive=boom) == 1
+    err = capsys.readouterr().err
+    assert "OSError" in err and "disk full" in err and "Traceback" not in err

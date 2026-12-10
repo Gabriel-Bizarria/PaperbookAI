@@ -1,7 +1,7 @@
+"""Plain data classes shared by the core library and the CLI."""
+
 from dataclasses import dataclass
 from enum import StrEnum
-
-"""Plain data classes shared by the core library and the CLI."""
 
 # Model to process the text and return the embeddings.
 EMBEDDING_MODEL = "text-embedding-3-large"

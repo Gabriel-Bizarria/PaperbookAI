@@ -1,3 +1,5 @@
+"""Ask flow, pure parts: prompt builders and the citation-marker reader."""
+
 import re
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
@@ -13,9 +15,7 @@ from paperbookai.models import (
 )
 from paperbookai.storage.vectors import ChunkHit
 
-"""Ask flow, pure parts: prompt builders and the citation-marker reader."""
-
-Turn = tuple[str, str]  # a question and its answer
+Turn =tuple[str, str]  # a question and its answer
 
 # One marker group: [S2], [s2], [S1, S3]. Adjacent groups ([S1][S3]) match separately.
 _MARKER_GROUP = re.compile(r"\[\s*S\s*\d+(?:\s*,\s*S\s*\d+)*\s*\]", re.IGNORECASE)

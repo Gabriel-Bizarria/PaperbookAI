@@ -74,6 +74,18 @@ def test_listings_ignore_names_not_in_app_format(tmp_path, pdf):
     assert len(list((root / NB).iterdir())) == 6
 
 
+def test_delete_notebook_reports_a_failed_removal(tmp_path, pdf, monkeypatch):
+    store = PdfStore(tmp_path / "files")
+    store.save(NB, S1, pdf)
+
+    def broken(path):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr("paperbookai.storage.files.shutil.rmtree", broken)
+    with pytest.raises(PermissionError):
+        store.delete_notebook(NB)
+
+
 def test_delete_notebook_refuses_non_ids(tmp_path):
     store = PdfStore(tmp_path / "files")
     (tmp_path / "files" / "taxes-2025").mkdir(parents=True)

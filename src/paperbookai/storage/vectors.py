@@ -1,3 +1,9 @@
+"""ChromaDB vector store: one cosine collection per notebook.
+
+Chroma telemetry is off and its default embedding model is never used; callers
+always pass their own embeddings.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,11 +13,6 @@ from chromadb.config import Settings
 from chromadb.errors import NotFoundError
 from paperbookai.errors import StorageError
 
-"""ChromaDB vector store: one cosine collection per notebook.
-
-Chroma telemetry is off and its default embedding model is never used; callers
-always pass their own embeddings.
-"""
 
 @dataclass(frozen=True)
 class Chunk:

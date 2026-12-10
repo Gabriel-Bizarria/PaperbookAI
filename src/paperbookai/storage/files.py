@@ -47,7 +47,10 @@ class PdfStore:
     def delete_notebook(self, notebook_id: str) -> None:
         if not _ID.fullmatch(notebook_id):
             raise ValueError(f"Not a notebook id: {notebook_id!r}")
-        shutil.rmtree(self.root / notebook_id, ignore_errors=True)
+        try:
+            shutil.rmtree(self.root / notebook_id)
+        except FileNotFoundError:
+            pass  # already gone; any other failure is the caller's to log
 
     def notebook_ids(self) -> set[str]:
         if not self.root.is_dir():

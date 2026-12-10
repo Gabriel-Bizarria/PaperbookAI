@@ -157,6 +157,15 @@ def test_ask_request_uses_the_agent_prompt_and_the_turns():
     assert ask_request("q", [], system="custom")[0] == "custom"
 
 
+def test_ask_request_skips_turns_whose_answer_is_only_markers():
+    # The API rejects an empty assistant message, so the whole turn is left out.
+    turns = [("lost?", "[S1]"), ("What is it?", "A model [S1].")]
+    _system, messages = ask_request("How many?", turns)
+    assert [m["content"] for m in messages] == [
+        "What is it?", "A model.", "Question: How many?"
+    ]
+
+
 def test_agent_prompt_names_the_tool_the_limit_and_the_not_found_reply():
     assert SEARCH_TOOL_NAME in AGENT_SYSTEM
     assert f"up to {MAX_SEARCHES} times" in AGENT_SYSTEM

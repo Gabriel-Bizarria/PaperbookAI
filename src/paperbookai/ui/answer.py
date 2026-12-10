@@ -1,3 +1,5 @@
+"""Streaming an answer, printing a finished one with its sources, and saved chat history."""
+
 import re
 from collections.abc import Sequence
 from rich.console import Console, ConsoleOptions, RenderResult
@@ -17,8 +19,6 @@ from paperbookai.models import (
     TextDelta,
 )
 from paperbookai.ui.style import CODE_THEME, Core, strip_controls
-
-"""Streaming an answer, printing a finished one with its sources, and saved chat history."""
 
 # A run of marker groups, such as [S1][S2] or [S1, S3]; one code span holds the whole run
 # (a backtick between two adjacent spans would join them into a single span).

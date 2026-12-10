@@ -1,3 +1,6 @@
+"""The notebook picker, the chat loop and the real prompts they run on."""
+
+import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 import questionary
@@ -15,7 +18,7 @@ from paperbookai.ui.answer import print_history
 from paperbookai.ui.commands import COMMANDS, ChatContext, handle_line
 from paperbookai.ui.style import SEPARATOR, Core, Prompts, strip_controls
 
-"""The notebook picker, the chat loop and the real prompts they run on."""
+log = logging.getLogger(__name__)
 
 # The values of the picker's fixed entries.
 NEW: object = object()
@@ -178,7 +181,15 @@ def chat_loop(ctx: ChatContext, read_line: LineReader) -> None:
                 return
         except KeyboardInterrupt:
             pass
-        
+        except Exception as exc:  # a bug or a failing disk: keep the chat usable
+            log.error("Unexpected error in a command: %s: %s", type(exc).__name__, exc)
+            log.debug("Traceback", exc_info=True)
+            _say(
+                console,
+                f"Something went wrong ({type(exc).__name__}). See the log for details.",
+                "error",
+            )
+
         if line.strip():
             console.print()
 

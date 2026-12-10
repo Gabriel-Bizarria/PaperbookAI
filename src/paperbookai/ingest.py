@@ -1,3 +1,5 @@
+"""Ingest pipeline: extract PDF pages, drop empty ones, chunk, check embeddings, prepare."""
+
 import hashlib
 import logging
 import warnings
@@ -14,8 +16,6 @@ from paperbookai.errors import IngestError, InvalidPdf, NoTextInPdf
 from paperbookai.llm import EmbeddingResult
 from paperbookai.models import IngestStage
 from paperbookai.tokens import decode, encode
-
-"""Ingest pipeline: extract PDF pages, drop empty ones, chunk, check embeddings, prepare."""
 
 pymupdf.TOOLS.mupdf_display_errors(False)
 pymupdf.TOOLS.mupdf_display_warnings(False)

@@ -1,3 +1,6 @@
+"""Command-line entry point for PaperbookAI."""
+
+import logging
 import sys
 from collections.abc import Callable, Mapping
 from importlib.metadata import version
@@ -11,8 +14,6 @@ from paperbookai.errors import PaperbookError
 from paperbookai.logging_setup import setup_logging
 from paperbookai.ui import screens
 from paperbookai.ui.style import Core, make_console
-
-"""Command-line entry point for PaperbookAI."""
 
 def _is_terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
@@ -59,7 +60,15 @@ def run(
     
     except KeyboardInterrupt:
         return 130
-    
+
+    except Exception as exc:  # anything unexpected: a plain message, not a traceback
+        logging.getLogger(__name__).error(
+            "Unexpected error: %s: %s", type(exc).__name__, exc
+        )
+        logging.getLogger(__name__).debug("Traceback", exc_info=True)
+        print(f"Unexpected error ({type(exc).__name__}): {exc}", file=sys.stderr)
+        return 1
+
     return 0
 
 

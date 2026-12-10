@@ -114,11 +114,23 @@ def test_recreated_name_starts_empty(book, tmp_path):
 def test_sweep_after_crash_in_delete_notebook(config, tmp_path):
     with Paperbook.open(config) as b:
         nb = b.create_notebook("A")
+        b.create_notebook("B")  # another notebook keeps the database from looking lost
         seed_source(b, nb, tmp_path)
         b._db.delete_notebook(nb.id)          # crash right after the commit
     with Paperbook.open(config) as b:
         assert nb.collection not in b._vectors.collection_names()
         assert not nb_folder(config, nb).exists()
+
+
+def test_sweep_keeps_everything_when_the_database_has_no_notebooks(config, tmp_path):
+    with Paperbook.open(config) as b:
+        nb = b.create_notebook("A")
+        seed_source(b, nb, tmp_path)
+        b._db.delete_notebook(nb.id)          # as if paperbook.db were lost or replaced
+    with Paperbook.open(config) as b:
+        assert nb.collection in b._vectors.collection_names()
+        assert nb_folder(config, nb).exists()
+        assert any("Nothing was deleted" in w for w in b.startup_warnings)
 
 
 def test_sweep_after_crash_in_remove_source_and_add(config, tmp_path):
@@ -231,6 +243,17 @@ def test_delete_notebook_succeeds_when_cleanup_fails(book, config, tmp_path, mon
     book.delete_notebook(nb.id)
     assert book.list_notebooks() == []
     assert not nb_folder(config, nb).exists()  # the later cleanup step still ran
+    text = read_log(config)
+    assert "WARNING paperbookai.core" in text and "chroma is unhappy" in text
+
+
+def test_delete_notebook_logs_a_failed_file_cleanup(book, config, tmp_path, monkeypatch):
+    setup_logging(config.data_dir, "INFO")
+    nb = book.create_notebook("A")
+    seed_source(book, nb, tmp_path)
+    monkeypatch.setattr(PdfStore, "delete_notebook", fail)
+    book.delete_notebook(nb.id)
+    assert book.list_notebooks() == []
     text = read_log(config)
     assert "WARNING paperbookai.core" in text and "chroma is unhappy" in text
 

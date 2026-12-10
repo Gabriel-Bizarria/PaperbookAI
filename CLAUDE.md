@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 PaperbookAI (command `paperbookai`) is a local CLI. You keep notebooks, attach PDFs to them, and ask questions that are answered only from that notebook's documents, with file and page citations. Everything runs in one Python process. There is no server, no authentication and no OCR. Fuel iX (`https://api.fuelix.ai`) is the only remote service.
 
-Sent to the API: chunk text (to embed it and as context for answers), questions, recent chat turns and prompts. Nothing else leaves the machine.
+Sent to the API: chunk text (to embed it and as context for answers), questions, the search queries the model writes (embedded to find chunks), recent chat turns and prompts. Nothing else leaves the machine.
 
 ## Setup and commands
 
@@ -17,8 +17,7 @@ Sent to the API: chunk text (to embed it and as context for answers), questions,
 - Run one test: `uv run pytest tests/test_config.py::test_default_base_url -v`
 - Live checks (paid, call Fuel iX; skipped unless `PAPERBOOKAI_LIVE=1`): `PAPERBOOKAI_LIVE=1 uv run pytest -m live -s`
 - Install the CLI: `uv tool install .` (entry point `paperbookai`). It checks the config, opens the data folder, prints the version and opens the notebook picker. It needs an interactive terminal.
-
-Lint commands are not defined yet.
+- Type checks (clean today; neither tool is a project dependency, so `uvx` runs it): `uvx mypy --python-executable .venv/bin/python src tests` and `uvx pyright --pythonpath .venv/bin/python src`. No linter is configured: `uvx ruff check` with default rules reports 16 findings, mostly import order.
 
 ## Configuration
 
@@ -64,7 +63,7 @@ Layout of `src/paperbookai/`:
 | `/back` | Returns to the picker |
 | `/help` | Lists the commands |
 
-Ctrl+C stops an answer without saving it: the CLI closes the `ask` generator and never resumes it.
+Ctrl+C stops an answer without saving it: the CLI closes the `ask` generator and never resumes it. At an empty chat prompt Ctrl+C is ignored and Ctrl+D leaves the chat (like `/back`); in the picker and dialogs Ctrl+C or Ctrl+D cancels, and in the picker it quits. An unexpected error in a command is logged and shown as one line; the chat stays usable.
 
 ### Storage
 
@@ -77,7 +76,7 @@ Ctrl+C stops an answer without saving it: the CLI closes the `ask` generator and
 - Page numbers are positions in the PDF, counting from 1, not printed page numbers.
 - PDF copies at `<data>/files/<notebook_id>/<source_id>.pdf`; logs at `<data>/logs/app.log`.
 - SQLite is the source of truth. Deletes remove rows first, then vectors and files; once the row is gone, a failed cleanup is logged at WARNING and left to the sweep.
-- A sweep at startup removes any collection, file or folder that no row points to, considering only names in the app's own formats (uuid-hex folders, `<uuid>.pdf`, `.<uuid>.pdf.tmp`; anything else under `files/` is left alone). Each removal is best-effort. The sweep also warns, without repairing, about sources whose PDF or chunks are missing.
+- A sweep at startup removes any collection, file or folder that no row points to, considering only names in the app's own formats (uuid-hex folders, `<uuid>.pdf`, `.<uuid>.pdf.tmp`; anything else under `files/` is left alone). Each removal is best-effort. If the database has no notebooks but orphans exist (probably a lost or replaced `paperbook.db`), the sweep deletes nothing and warns. The sweep also warns, without repairing, about sources whose PDF or chunks are missing.
 - A lock on the data folder lets only one instance run at a time; a second one stops with "already running".
 
 ### Fuel iX client (`llm.py`, `FuelixLLM`)
@@ -108,8 +107,8 @@ Ctrl+C stops an answer without saving it: the CLI closes the `ask` generator and
 1. A notebook with no documents replies "not found in this notebook" **without calling Claude**.
 2. Otherwise send `claude-sonnet-5-5` the question and the last 3 turns (`ask_request`), with `AGENT_SYSTEM` and one tool, `search_notebook(query)`. It must search before answering, answer only from what the searches return, and cite file and page.
 3. Each `tool_use` block runs `run_search`: embed the query and retrieve the top 5 chunks from the open notebook only. If the best similarity is below the cutoff, the result is "No relevant passages were found…" and the model is expected to reply "not found in this notebook". The cutoff is 0.25, set from the first RAG baseline run: unrelated questions scored up to 0.18 and every answerable one at least 0.37 with 350-token chunks; same-field questions outside the documents (0.30) pass and Claude refuses them.
-4. The tool results go back as `tool_result` blocks (an unknown tool or a blank query gets an error result), after the model's own reply passed back unmodified, thinking blocks included. After `MAX_SEARCHES` (4) rounds the next call has no tool, so the model must answer; if it still asks to search, the answer is cut off.
-5. Answers cite with `[S<n>]` markers. `n` is the chunk's number in order of first sight within this answer (`SeenChunks`), shared across searches, and a chunk found again keeps its number. An answer with no valid marker that is not "not found" is flagged `uncited`.
+4. The tool results go back as `tool_result` blocks (an unknown tool or a blank query gets an error result), after the model's own reply passed back unmodified, thinking blocks included. The loop runs at most `MAX_SEARCHES` (4) searches; a `tool_use` past that limit gets an error result instead of running. After 4 search rounds the next call must answer: the tool stays listed (the API requires it while the history holds `tool_use` blocks) but with `tool_choice: {"type": "none"}`. If the model still asks to search, the answer is cut off.
+5. Answers cite with `[S<n>]` markers. `n` is the chunk's number in order of first sight within this answer (`SeenChunks`), shared across searches, and a chunk found again keeps its number. An answer with no valid marker whose last reply is not "not found" is flagged `uncited`.
 6. Stream the answer and its sources, then save both to the chat. An answer interrupted by an error or Ctrl+C is **not** saved. A reply with `stop_reason == "max_tokens"` in any round is cut off: it is not shown or saved as complete. Text from every round is kept, with a blank line between rounds.
 
 Each question now costs at least two Sonnet calls, even one outside the documents. Evidence: on the 10 hard cases (one clean run, graded by Opus) the app scored grounded 4.88, correct 4.88, focused 4.25, refusal 5.00, with 7/8 answerable right and 2/2 out of scope refused. That is within noise of the older prompt on saved excerpts, so the gain is flexibility (several searches for multi-part questions), not a measured score. `ANSWER_SYSTEM`, the prompt for excerpts handed to the model, stays for the prompt evaluation; its three worked examples were the only variant that corrected a false premise there. `AGENT_SYSTEM` has three worked examples of its own, and a test keeps them in step with the tool's real output.
@@ -125,7 +124,7 @@ Each question now costs at least two Sonnet calls, even one outside the document
 - Notebook contents are modeled as `source` rows (PDF is the first `kind`), so other kinds can be added later.
 - Fuel iX errors are shown as a plain message and the chat stays usable.
 - Never log the API key. Prompt and chunk text appear only at debug level.
-- Out of scope for now: MCP, tools other than `search_notebook`, agents that fetch content from outside the notebook, servers, Android, OCR.
+- Out of scope for now: MCP, tools other than `search_notebook`, agents beyond that one bounded search loop (nothing that fetches content from outside the notebook), servers, Android, OCR.
 
 ## Tests
 

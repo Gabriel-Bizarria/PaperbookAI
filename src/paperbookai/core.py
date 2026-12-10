@@ -1,3 +1,5 @@
+"""The Paperbook core: notebook lifecycle, document ingest, startup sweep and process lock."""
+
 import fcntl
 import logging
 import os
@@ -66,8 +68,6 @@ from paperbookai.storage.vectors import Chunk, ChunkHit, VectorStore
 from paperbookai.tokens import count_tokens
 
 log = logging.getLogger("paperbookai.core")
-
-"""The Paperbook core: notebook lifecycle, document ingest, startup sweep and process lock."""
 
 _CLEAN_STOPS = frozenset({"end_turn", "stop_sequence"})
 
@@ -740,24 +740,38 @@ class Paperbook:
         """Remove leftovers, one best-effort removal at a time, and warn about gaps."""
         db, vectors, files = self._db, self._vectors, self._files
         live = db.collections()
-
-        for name in vectors.collection_names():
-            if name.startswith("nb-") and name not in live:
-                _try_remove(
-                    "Sweep",
-                    f"orphan collection {name}",
-                    vectors.delete_collection,
-                    name,
-                )
-
         known = db.notebook_ids()
+        warnings: list[str] = []
 
-        for nb_id in files.notebook_ids() - known:  # only uuid-hex folder names
+        orphan_collections = [
+            name
+            for name in vectors.collection_names()
+            if name.startswith("nb-") and name not in live
+        ]
+        orphan_folders = sorted(files.notebook_ids() - known)  # only uuid-hex names
+
+        if not known and (orphan_collections or orphan_folders):
+            # Probably a lost or replaced database, not a crash: deleting would destroy
+            # data that a restored database still points to.
+            count = len(orphan_collections) + len(orphan_folders)
+            msg = (
+                f"The database has no notebooks, but {count} stored collections or "
+                "folders were found. Nothing was deleted; restore paperbook.db, or "
+                "remove them by hand if they are not needed."
+            )
+            warnings.append(msg)
+            log.warning("Sweep skipped: %s", msg)
+            orphan_collections, orphan_folders = [], []
+
+        for name in orphan_collections:
+            _try_remove(
+                "Sweep", f"orphan collection {name}", vectors.delete_collection, name
+            )
+
+        for nb_id in orphan_folders:
             _try_remove(
                 "Sweep", f"orphan file folder {nb_id}", files.delete_notebook, nb_id
             )
-
-        warnings: list[str] = []
 
         for nb in db.list_notebooks():
             rows = db.source_ids(nb.id)

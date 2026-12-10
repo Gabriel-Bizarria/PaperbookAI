@@ -209,8 +209,24 @@ def test_blank_query_gets_an_error_result_and_no_search_event(book, nb, chat):
     ingest(book, nb)
     chat.streams += [search_script("   "), stream_script("Sorry.")]
     events = list(book.ask(nb.id, "q?"))
-    assert chat.stream_calls[1][1][-1]["content"][0]["content"] == EMPTY_QUERY
+    result = chat.stream_calls[1][1][-1]["content"][0]
+    assert result["content"] == EMPTY_QUERY and result["is_error"] is True
     assert not any(isinstance(e, SearchStarted) for e in events)
+
+
+def test_searches_past_the_limit_in_one_reply_get_an_error_result(book, nb, chat):
+    src = ingest(book, nb)
+    queries = [f"q{n}" for n in range(MAX_SEARCHES + 1)]
+    retriever = QueryRetriever({q: [hit(src, n)] for n, q in enumerate(queries, 1)})
+    book._retriever = retriever
+    chat.streams += [search_script(*queries), stream_script("Done [S1].")]
+    events = list(book.ask(nb.id, "Many?"))
+    results = chat.stream_calls[1][1][-1]["content"]
+    assert len(results) == MAX_SEARCHES + 1
+    assert not any("is_error" in r for r in results[:-1])
+    assert results[-1]["is_error"] is True and "limit" in results[-1]["content"]
+    assert retriever.queries == queries[:-1]  # the extra search never ran
+    assert sum(isinstance(e, SearchStarted) for e in events) == MAX_SEARCHES
 
 
 def test_text_before_a_search_is_kept_with_a_gap(book, nb, chat):
@@ -220,6 +236,34 @@ def test_text_before_a_search_is_kept_with_a_gap(book, nb, chat):
     events = list(book.ask(nb.id, "q?"))
     assert [e.text for e in events if isinstance(e, TextDelta)] == ["Looking.", "\n\n", "Found [S1]."]
     assert book.list_messages(nb.id)[-1].text == "Looking.\n\nFound [S1]."
+
+
+def test_not_found_is_judged_on_the_last_reply_only(book, nb, chat):
+    src = ingest(book, nb)
+    stub(book, [hit(src, 1, similarity=0.05)])
+    chat.streams += [search_script("q", pieces=("Let me look.",)), stream_script(NOT_FOUND_REPLY)]
+    events = list(book.ask(nb.id, "q?"))
+    assert events[-2] == AnswerSources((), False)  # not flagged uncited
+    assert book.list_messages(nb.id)[-1].text == f"Let me look.\n\n{NOT_FOUND_REPLY}"
+
+
+def test_an_empty_final_reply_is_cut_off_and_saves_nothing(book, nb, chat):
+    src = ingest(book, nb)
+    stub(book, [hit(src, 1)])
+    chat.streams += with_search(stream_script(""))
+    with pytest.raises(AnswerCutOff, match="no answer"):
+        list(book.ask(nb.id, "q?"))
+    assert book.list_messages(nb.id) == []
+
+
+def test_hits_are_logged_even_when_a_later_round_fails(book, nb, chat, caplog):
+    src = ingest(book, nb)
+    stub(book, [hit(src, 1), hit(src, 2)])
+    chat.streams += [search_script("q"), [StreamText("x"), FuelixError("boom")]]
+    with caplog.at_level(logging.INFO, logger="paperbookai.core"):
+        collect_until(FuelixError, book.ask(nb.id, "q?"))
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Ask ")]
+    assert "outcome=failed" in line and "searches=1" in line and "hits=2" in line
 
 
 def test_searching_stops_after_the_limit_and_the_last_round_has_no_tool(book, nb, chat):
