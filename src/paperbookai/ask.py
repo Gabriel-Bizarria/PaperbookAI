@@ -175,8 +175,11 @@ def ask_request(
     messages: list[dict] = []
 
     for q, a in turns:
+        answer = strip_markers(a)
+        if not answer:  # the API rejects an empty assistant message
+            continue
         messages.append({"role": "user", "content": q})
-        messages.append({"role": "assistant", "content": strip_markers(a)})
+        messages.append({"role": "assistant", "content": answer})
 
     messages.append({"role": "user", "content": f"Question: {question}"})
     return system, messages

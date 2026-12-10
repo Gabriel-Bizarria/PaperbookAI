@@ -229,7 +229,9 @@ def test_searching_stops_after_the_limit_and_the_last_round_has_no_tool(book, nb
     list(book.ask(nb.id, "q?"))
     assert len(chat.stream_calls) == MAX_SEARCHES + 1
     assert all(t is not None for t in chat.stream_tools[:-1])
-    assert chat.stream_tools[-1] is None
+    assert chat.stream_tools[-1] is not None  # the history holds tool_use blocks
+    assert chat.stream_choices[-1] == {"type": "none"}
+    assert all(c is None for c in chat.stream_choices[:-1])
 
 
 def test_still_searching_on_the_last_round_is_cut_off(book, nb, chat):

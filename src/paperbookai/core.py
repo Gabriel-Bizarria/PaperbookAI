@@ -460,8 +460,8 @@ class Paperbook:
         return self._db.list_messages(notebook_id)
 
     def ask(self, notebook_id: str, question: str) -> Generator[AnswerEvent, None, None]:
-        """Answer from the notebook's documents: TextDelta pieces, then AnswerSources and
-        AnswerDone. The exchange is saved only once the answer is complete, just before
+        """Answer from the notebook's documents: a SearchStarted for each search the model
+        makes and TextDelta pieces, then AnswerSources and AnswerDone. The exchange is saved only once the answer is complete, just before
         AnswerSources; an error, Ctrl+C or closing the generator earlier saves nothing.
 
         This is a generator, so NotebookNotFound, InvalidQuestion and ReindexNeeded are
@@ -530,15 +530,19 @@ class Paperbook:
 
         parts: list[str] = []
         final: Any = None  # the last reply; the loop below always runs at least once
+        piece = ""  # the last reply's text
 
         for round_ in range(MAX_SEARCHES + 1):
             if parts and parts[-1]:
                 parts.append("\n\n")
                 yield TextDelta("\n\n")
 
-            # The last round has no tool, so the model has to answer with what it has.
-            tools = [SEARCH_TOOL] if round_ < MAX_SEARCHES else None
-            piece, final = yield from self._stream_answer(system, messages, tools)
+            # The last round forbids the tool, so the model has to answer with what it has.
+            # The tool stays listed because the history holds tool_use blocks.
+            choice = {"type": "none"} if round_ == MAX_SEARCHES else None
+            piece, final = yield from self._stream_answer(
+                system, messages, [SEARCH_TOOL], choice
+            )
             parts.append(piece)
             uses = [b for b in final.content if b.type == "tool_use"]
 
@@ -549,20 +553,34 @@ class Paperbook:
 
             for block in uses:
                 query = self._search_query(block)
+                if query is not None and stats.searches >= MAX_SEARCHES:
+                    results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": "Error: the search limit is reached. Answer with what you have.",
+                            "is_error": True,
+                        }
+                    )
+                    continue
                 if query is not None:
                     yield SearchStarted(query)
                 results.append(self._tool_result(block, query, retrieve, seen))
 
+            stats.hits = len(seen.hits)
             messages.append({"role": "assistant", "content": final.content})
             messages.append({"role": "user", "content": results})
 
         text = "".join(parts).strip()
         answered_at = datetime.now(UTC).isoformat()
         self._check_stop(final)
-        stats.hits = len(seen.hits)
+
+        if not text:
+            raise AnswerCutOff("The model returned no answer.")
 
         citations = parse_citations(text, seen.hits)
-        uncited = not citations and not is_not_found(text)
+        # Judge "not found" on the last reply only; earlier rounds may hold a preamble.
+        uncited = not citations and not is_not_found(piece)
 
         if uncited:
             log.warning(
@@ -634,10 +652,16 @@ class Paperbook:
 
         log.debug("Search by the model: %s", query)
         result["content"] = run_search(query, retrieve, seen)
+        if query is None:
+            result["is_error"] = True
         return result
 
     def _stream_answer(
-        self, system: str, messages: list[dict], tools: list[dict] | None = None
+        self,
+        system: str,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        tool_choice: dict[str, str] | None = None,
     ) -> Generator[TextDelta, None, tuple[str, Any]]:
         """Yield the reply's text as TextDelta pieces, then return the whole text and the
         final message (`content`, `stop_reason`, `model`).
@@ -648,6 +672,8 @@ class Paperbook:
         parts: list[str] = []
 
         extra: dict[str, Any] = {"tools": tools} if tools else {}
+        if tool_choice:
+            extra["tool_choice"] = tool_choice
 
         with self._chat.messages.stream(
             model=ANSWER_MODEL,

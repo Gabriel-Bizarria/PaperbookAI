@@ -103,6 +103,7 @@ class FakeChat:
         self.message_calls: list[tuple[str, list[dict], int, str | None]] = []
         self.stream_calls: list[tuple[str, list[dict], int, str | None]] = []
         self.stream_tools: list[list[dict] | None] = []  # the `tools` of each stream call
+        self.stream_choices: list[dict | None] = []  # the `tool_choice` of each stream call
         self.closed_streams = 0
         self.messages = self
 
@@ -113,6 +114,7 @@ class FakeChat:
     def stream(self, **kwargs) -> "_FakeStream":
         self.stream_calls.append(_call(kwargs))
         self.stream_tools.append(kwargs.get("tools"))
+        self.stream_choices.append(kwargs.get("tool_choice"))
         return _FakeStream(self.streams.pop(0), self)
 
 
