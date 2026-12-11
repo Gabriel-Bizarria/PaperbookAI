@@ -544,17 +544,18 @@ class Paperbook:
                 system, messages, [SEARCH_TOOL], choice
             )
             parts.append(piece)
-            uses = [b for b in final.content if b.type == "tool_use"]
+            tool_use_blocks = [b for b in final.content if b.type == "tool_use"]
 
-            if final.stop_reason != "tool_use" or not uses:
+            # The model can stop with a tool_use block, but the tool is disabled in the last round.
+            if final.stop_reason != "tool_use" or not tool_use_blocks:
                 break
 
-            results = []
+            tool_use_results = []
 
-            for block in uses:
+            for block in tool_use_blocks:
                 query = self._search_query(block)
                 if query is not None and stats.searches >= MAX_SEARCHES:
-                    results.append(
+                    tool_use_results.append(
                         {
                             "type": "tool_result",
                             "tool_use_id": block.id,
@@ -565,11 +566,11 @@ class Paperbook:
                     continue
                 if query is not None:
                     yield SearchStarted(query)
-                results.append(self._tool_result(block, query, retrieve, seen))
+                tool_use_results.append(self._tool_result(block, query, retrieve, seen))
 
             stats.hits = len(seen.hits)
             messages.append({"role": "assistant", "content": final.content})
-            messages.append({"role": "user", "content": results})
+            messages.append({"role": "user", "content": tool_use_results})
 
         text = "".join(parts).strip()
         answered_at = datetime.now(UTC).isoformat()
